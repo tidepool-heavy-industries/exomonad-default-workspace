@@ -40,6 +40,11 @@ one round trip. Both return a typed Jev call error or a response. Use
 you need its model, usage or diagnostics. Read the typed error and fall back
 to your own policy; never retry blindly.
 
+`ask1` takes an unlabeled question, and `answers` is that question's answer.
+`ask` takes a labeled packet, and `answers` has those labels. `each` retains
+pairs of the original row and that row's answers. Handle the returned `Either`
+before consuming a successful response's answers.
+
 Call errors retain preparation, typed host cause, and response decoding as
 separate cases. A circuit-open result includes its retry delay; client setup
 failure remains distinct from an unconfigured endpoint. Usage counts are

@@ -1,6 +1,6 @@
 ---
 name: exomonad-workbench
-description: Write Haskell notebook cells that typecheck the first time — Text vs String, Text labels, annotating polymorphic expressions, explicit value display, multi-line operator chains, and shell arguments. Load when a cell was rejected or a display needs expansion.
+description: Write Haskell notebook cells, discover named APIs, bind effect results and display values. Load for missing signatures, rejected cells, Text vs String, polymorphic expressions, multi-line operator chains, optics and shell arguments.
 ---
 
 Send one cell of ordinary Haskell: declarations, bindings and expressions. GHC
@@ -44,12 +44,22 @@ the caller's current scope:
 ```haskell
 import qualified Tidepool.Introspection as Introspection
 found <- Introspection.info (Introspection.here "Cmd.quiet")
-display found
+display (show found)
 ```
 
 `Introspection.here` queries the current lexical scope; `Introspection.inModule`
 selects a public module explicitly. `Introspection.typeOf` returns the canonical
-type.
+type. Use these named queries for a function's polymorphic signature;
+`typeOfExpression` compiles an expression and can require concrete effect and
+result types. Sequence queries with `<-`, then display the bound result.
+`display (typeSearch Nothing "WebText")` passes an action to `display`; it does
+not run that query. A returned `Either` remains data: handle its error or project
+its successful value before passing it to a consumer that requires that value.
+
+Constructor imports name their owning type: `SpawnContext(..)` supplies
+`FreshCtx`, and `Workspace(..)` supplies `SameDir` from
+`Tidepool.Actors.Exomonad`. The notebook's `currentModel` is a lexical binding;
+inspect it with `Introspection.here`, rather than importing it from a module.
 
 Leading `LANGUAGE` and `OPTIONS_GHC` pragmas apply to this cell only and must
 come first; imports persist. No pragmas or imports after executable source, no
