@@ -16,7 +16,7 @@ bindings persist into later cells in the same notebook generation. The authored
 synchronous reload field publishes source, tools and workspace prompts together;
 changed configuration resets notebook names, while unchanged configuration preserves
 them. Call that field or use `reloadSource []` in a synchronous notebook. Surface
-changes require explicit cache-invalidation approval; see `doc exomonad-agent-spec`.
+changes require explicit cache-invalidation approval; see `.exomonad/workspace/skills/exomonad-agent-spec/SKILL.md`.
 Keep reusable definitions in ordinary `.hs` files. Reload does not refresh memory
 or rerun startup. Use `display value` for bounded structured
 output, and `display (show value)` for its textual form.
@@ -264,5 +264,4 @@ If a statement fails at runtime, none of that cell's names become public and the
 suffix is marked not run. Completed effects remain real: recover command output
 through its retained session ID, without rerunning the command. A successfully
 published cell remains published even if later cleanup is uncertain. Read the
-receipt before submitting new intent. `doc workbench` is the same material in
-fallback form.
+receipt before submitting new intent.
