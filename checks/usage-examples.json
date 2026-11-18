@@ -187,7 +187,7 @@
       "prerequisites": [
         "Examples/ModelCallWorkflow.hs"
       ],
-      "requirements": "Requires ModelCall family and Console, an explicit typed model selection, and selected Examples.ModelCallWorkflow source. Run the cells in order in a synchronous notebook using synchronousWithModel currentModel; asynchronous programs use invokeWithModel model input. Pass a typed Model family carrying its provider-specific options and grant that exact selection with allowModelCall. One request, zero tools, explicit input; retain ModelResult and inspect receipt on success and typed failure. Each invocation makes another model request. See doc model-call."
+      "requirements": "Requires ModelCall family and Console, an explicit typed model selection, and selected Examples.ModelCallWorkflow source. Run the cells in order in a synchronous notebook using synchronousWithModel currentModel; asynchronous programs use invokeWithModel model input. Pass a typed Model family carrying its provider-specific options and grant that exact selection with allowModelCall. One request, zero tools, explicit input; retain ModelResult and inspect receipt on success and typed failure. Each invocation makes another model request. See checks/model-call-example.hs."
     },
     {
       "module": "Tidepool.Model",
@@ -197,7 +197,7 @@
       "prerequisites": [
         "Examples/ModelCallWorkflow.hs"
       ],
-      "requirements": "Requires ModelCall family and Console, an explicit typed model selection, and selected Examples.ModelCallWorkflow source. Run the cells in order in a synchronous notebook using synchronousWithModel currentModel; asynchronous programs use invokeWithModel model input. Pass a typed Model family carrying its provider-specific options and grant that exact selection with allowModelCall. One request, zero tools, explicit input; retain ModelResult and inspect receipt on success and typed failure. Each invocation makes another model request. See doc model-call."
+      "requirements": "Requires ModelCall family and Console, an explicit typed model selection, and selected Examples.ModelCallWorkflow source. Run the cells in order in a synchronous notebook using synchronousWithModel currentModel; asynchronous programs use invokeWithModel model input. Pass a typed Model family carrying its provider-specific options and grant that exact selection with allowModelCall. One request, zero tools, explicit input; retain ModelResult and inspect receipt on success and typed failure. Each invocation makes another model request. See checks/model-call-example.hs."
     },
     {
       "module": "Tidepool.Model",
@@ -207,7 +207,7 @@
       "prerequisites": [
         "Examples/ModelCallWorkflow.hs"
       ],
-      "requirements": "Requires ModelCall family and Console, an explicit typed model selection, and selected Examples.ModelCallWorkflow source. Run the cells in order in a synchronous notebook using synchronousWithModel currentModel; asynchronous programs use invokeWithModel model input. Pass a typed Model family carrying its provider-specific options and grant that exact selection with allowModelCall. One request, zero tools, explicit input; retain ModelResult and inspect receipt on success and typed failure. Each invocation makes another model request. See doc model-call."
+      "requirements": "Requires ModelCall family and Console, an explicit typed model selection, and selected Examples.ModelCallWorkflow source. Run the cells in order in a synchronous notebook using synchronousWithModel currentModel; asynchronous programs use invokeWithModel model input. Pass a typed Model family carrying its provider-specific options and grant that exact selection with allowModelCall. One request, zero tools, explicit input; retain ModelResult and inspect receipt on success and typed failure. Each invocation makes another model request. See checks/model-call-example.hs."
     },
     {
       "module": "Tidepool.Model",
@@ -217,7 +217,7 @@
       "prerequisites": [
         "Examples/ModelCallWorkflow.hs"
       ],
-      "requirements": "Requires ModelCall family and Console, an explicit typed model selection, and selected Examples.ModelCallWorkflow source. Run the cells in order in a synchronous notebook using synchronousWithModel currentModel; asynchronous programs use invokeWithModel model input. Pass a typed Model family carrying its provider-specific options and grant that exact selection with allowModelCall. One request, zero tools, explicit input; retain ModelResult and inspect receipt on success and typed failure. Each invocation makes another model request. See doc model-call."
+      "requirements": "Requires ModelCall family and Console, an explicit typed model selection, and selected Examples.ModelCallWorkflow source. Run the cells in order in a synchronous notebook using synchronousWithModel currentModel; asynchronous programs use invokeWithModel model input. Pass a typed Model family carrying its provider-specific options and grant that exact selection with allowModelCall. One request, zero tools, explicit input; retain ModelResult and inspect receipt on success and typed failure. Each invocation makes another model request. See checks/model-call-example.hs."
     }
   ]
 }
