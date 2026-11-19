@@ -1,5 +1,6 @@
 {-# LANGUAGE QuasiQuotes #-}
-let destination = respond
+import Control.Monad (void)
+let destination = void . respond
 candidateAgent <- either (error . T.pack . show) pure =<< spawnSubagent (FreshCtx (taskContext sessionInput)) (ForkWorktree currentCheckout)
   ((defaultSpawnOptions currentModel workspaceAgentSpec)
     { spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just "feature" })
