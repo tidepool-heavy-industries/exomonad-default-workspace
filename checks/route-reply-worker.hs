@@ -1,7 +1,7 @@
 {-# LANGUAGE QuasiQuotes #-}
 let destination = respond
-Right candidateAgent <- spawnSubagent (FreshCtx (taskContext sessionInput)) (ForkWorktree currentCheckout)
+candidateAgent <- either (error . T.pack . show) pure =<< spawnSubagent (FreshCtx (taskContext sessionInput)) (ForkWorktree currentCheckout)
   ((defaultSpawnOptions currentModel workspaceAgentSpec)
     { spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just "feature" })
-Right candidate <- request @Candidate candidateAgent sessionInput defaultRequestOptions
+candidate <- either (error . T.pack . show) pure =<< request @Candidate candidateAgent sessionInput defaultRequestOptions
 forwarding <- route (result candidate) destination
