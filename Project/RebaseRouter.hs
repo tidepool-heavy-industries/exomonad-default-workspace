@@ -20,6 +20,7 @@ module Project.RebaseRouter
   , RebaseFacts (..)
   , Advice (..)
   , rebaseRouter
+  , decodePaths
   , exactFacts
   , adviceFor
   ) where
@@ -140,8 +141,8 @@ registerChild (label, agent) = case agentBoundWorktree agent of
       Left failure -> record "rebase-router" label
         (object ["outcome" .= ("register_failed" :: Text), "error" .= Text.pack (show failure)])
       Right handle -> do
-        initialPaths <- gitText (cwd (handleReceipt handle))
-          ["diff", "--name-only", unGitOid (sourceHead launched), "HEAD"]
+        initialPaths <- diffPaths (cwd (handleReceipt handle))
+          (unGitOid (sourceHead launched)) "HEAD"
         case initialPaths of
           Left problem -> record "rebase-router" label
             (outcomeJson "register_failed" ["error" .= problem])
@@ -150,7 +151,7 @@ registerChild (label, agent) = case agentBoundWorktree agent of
                 { childAgent = agent
                 , childWorktree = treeId launched
                 , childBase = sourceHead launched
-                , childPaths = Set.fromList (Text.lines paths)
+                , childPaths = Set.fromList paths
                 }
                 (routerChildren state)
             }
@@ -275,7 +276,7 @@ onAdvance integration observed = case Event.kind change of
     children <- R.gets routerChildren
     oldHead <- pure (maybe (unGitOid (Event.newHead change)) unGitOid (Event.oldHead change))
     newHead <- pure (unGitOid (Event.newHead change))
-    pathResult <- gitText (cwd (handleReceipt integration)) ["diff", "--name-only", oldHead, newHead]
+    pathResult <- diffPaths (cwd (handleReceipt integration)) oldHead newHead
     case pathResult of
       Left problem -> forM_ (Map.toList children) $ \(label, _) ->
         record "rebase-router" label (outcomeJson "facts_failed" ["error" .= problem])
@@ -287,7 +288,7 @@ onAdvance integration observed = case Event.kind change of
             Right isAncestorOfHead ->
               let behind = isAncestorOfHead && unGitOid (childBase child) /= newHead
                in Right (label, child,
-                    exactFacts behind (Text.lines changedPaths) (childPaths child))
+                    exactFacts behind changedPaths (childPaths child))
         forM_ [failure | Left failure <- results] $ \(label, problem) ->
           record "rebase-router" label (outcomeJson "facts_failed" ["error" .= problem])
         judgeAndRoute newHead [row | Right row <- results]
@@ -373,13 +374,24 @@ isAncestorResult directory ancestor descendant = do
     Cmd.CommandExited 1 -> Right False
     other -> Left (Text.pack (show other))
 
-gitText :: Text -> [Text] -> Handler RouterState RebaseRouterEffects (Either Text Text)
-gitText directory arguments = do
-  result <- Cmd.run (Cmd.inDirectory directory (Cmd.argv ("git" : arguments)))
-  pure $ case (Cmd.commandOutcome (Cmd.commandResult result), Cmd.stdout result) of
-    (Cmd.CommandExited 0, Right output) -> Right (Text.strip output)
-    (outcome, Left issue) -> Left (Text.pack (show (outcome, issue)))
-    (outcome, _) -> Left (Text.pack (show outcome))
+-- The child set also contains exact paths from commit events. Quoted
+-- display names and stripped whitespace cannot be compared with them.
+diffPaths :: Text -> Text -> Text -> Handler RouterState RebaseRouterEffects (Either Text [Text])
+diffPaths directory base tip = do
+  result <- Cmd.run (Cmd.inDirectory directory
+    (Cmd.argv ["git", "diff", "--name-only", "-z", base, tip, "--"]))
+  pure $ case (Cmd.stdout result, Cmd.commandCleanup (Cmd.commandResult result)) of
+    (Right output, Cmd.CommandClean) -> decodePaths output
+    (Left issue, _) -> Left (Text.pack (show issue))
+    (_, cleanup) -> Left (Text.pack (show cleanup))
+
+decodePaths :: Text -> Either Text [Text]
+decodePaths output
+  | Text.null output = Right []
+  | Just body <- Text.stripSuffix "\0" output
+  , let paths = Text.splitOn "\0" body
+  , all (not . Text.null) paths = Right paths
+  | otherwise = Left "expected nonempty NUL-terminated Git paths"
 
 outcomeJson :: Text -> [ (Text, Value) ] -> Value
 outcomeJson name fields = object ([("outcome", String name)] <> fields)

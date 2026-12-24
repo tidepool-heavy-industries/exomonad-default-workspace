@@ -15,6 +15,14 @@ import Project.RebaseRouter
 
 facts :: Member RecipeCheck effects => Eff effects ()
 facts = do
+  let name = " café\tline\nend "
+  check "Git output compares exactly with commit events"
+    (case decodePaths (name <> "\0other\0") of
+      Right paths -> factsOverlap (exactFacts True paths (Set.singleton name)) == Set.singleton name
+      Left _ -> False)
+  check "only complete path records establish overlap or disjointness"
+    (decodePaths "" == Right [] && all (either (const True) (const False) . decodePaths)
+      ["partial", "ok\0partial", "ok\0\0"])
   let advance = ["src/shared.hs", "README.md"]
       overlap = exactFacts True advance (Set.fromList ["src/shared.hs", "src/child.hs"])
       disjoint = exactFacts True advance (Set.fromList ["src/child.hs"])
