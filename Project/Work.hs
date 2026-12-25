@@ -27,6 +27,7 @@ import Tidepool.Effects.Core
   , BoundWorktree, WorktreeRegistry, WorktreeAllocation, WorktreeIntegration
   , Notifications, Jev, Console, Reflect, Source, Journal, RepoEvent, ResourceScopes, Sleep, GitRef (..))
 import Tidepool.Agent.Contract (AgentSpec, ConcurrentEffects, HasInstalledAgentApi, KnownToolEffects)
+import Tidepool.Introspection (Introspection)
 import Tidepool.Model (Model, KnownFamily, SpawnAgent)
 import qualified AgentSpec as Installed
 import qualified Project.Tools as Tools
@@ -42,7 +43,7 @@ type WorkspaceEffects =
   '[Replies, Watches, ActorContext, AgentLaunch, AgentInspection, AgentControl
    , BoundWorktree, WorktreeRegistry, WorktreeAllocation, WorktreeIntegration
    , Notifications, Jev, Commands, Console, Actor, Reflect
-   , Source, Journal, RepoEvent, ResourceScopes, Sleep]
+   , Source, Journal, RepoEvent, ResourceScopes, Sleep, Introspection]
 
 workspaceAgentSpec :: AgentSpec (Tools.WorkspaceTools WorkspaceEffects) WorkspaceEffects
 workspaceAgentSpec = Installed.agentSpec

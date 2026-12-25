@@ -48,11 +48,22 @@ applicativeAwait = do
     (checkLabel compiler == "compiler-scout" && checkLabel introspectionWorker == "introspection-scout")
   assertCell (checkActor compiler) "the compiler scout receives its typed request"
     "(sessionInput :: Text) == \"Summarize the named compiler boundary in one sentence.\""
-  assertCell (checkActor introspectionWorker) "the introspection scout receives its typed request"
+  let scout = checkActor introspectionWorker
+  assertCell scout "the introspection scout receives its typed request"
     "(sessionInput :: Text) == \"Summarize the public introspection contract in one sentence.\""
+  void $ turn scout $ Text.unlines
+    [ "import qualified Tidepool.Introspection as I"
+    , "details <- I.info (I.inNamespace I.TypeName (I.inModule \"Tidepool.Worktree\" \"SubmissionObservation\"))"
+    ]
+  assertCell scout "the scout can inspect generated worktree fields" $ Text.unlines
+    [ "case details of"
+    , "  Right info -> let fields = map I.fieldName (concatMap I.recordFields (I.constructors info))"
+    , "                in all (\\key -> elem key fields) [\"submittedHead\", \"workingState\"]"
+    , "  _ -> False"
+    ]
   void $ turn (checkActor compiler)
     "respond (\"compiler note: \" <> (sessionInput :: Text))"
-  void $ turn (checkActor introspectionWorker)
+  void $ turn scout
     "respond (\"introspection note: \" <> (sessionInput :: Text))"
   void $ turn owner finish
   assertCell owner "one applicative await retains both typed settlements"
