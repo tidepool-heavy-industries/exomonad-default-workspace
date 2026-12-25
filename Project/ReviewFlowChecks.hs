@@ -10,6 +10,14 @@ import qualified Data.Text as Text
 import Tidepool.Check
 import Project.Checks (script, checkSource)
 
+-- Exercise both subscription orders with the same request and coordinator.
+startReviewAfter :: Member RecipeCheck effects => CheckActor -> Eff effects a -> Eff effects a
+startReviewAfter owner between =
+  script owner "review-flow-request" *> between <* script owner "review-flow-start"
+
+startReview :: Member RecipeCheck effects => CheckActor -> Eff effects ()
+startReview owner = startReviewAfter owner (pure ())
+
 oneComponent :: Member RecipeCheck effects => Eff effects ()
 oneComponent = do
   owner <- root
@@ -18,7 +26,7 @@ oneComponent = do
     <> "\nlet limit = 1 :: Int\nlet campaignName = \"review-loop-first\" :: Text"
     <> "\nlet coordinatorName = \"review-flow-coordinator-first\" :: Text"
     <> "\nlet sourcePlan = RequiresSiblingCommits [sourceHead]")
-  script owner "review-flow-loop"
+  startReview owner
   void $ turn owner "cleanup <- R.call (reviewCleanup (R.client flow)) ReviewCleanupOnce\ninspectFull (show cleanup)"
   assertCell owner "cleanup refuses while the candidate is pending"
     "case cleanup of { ReviewCleanupPending AwaitingCandidate -> True; _ -> False }"
@@ -83,7 +91,7 @@ failurePaths = do
     <> "\nlet limit = 0 :: Int\nlet campaignName = \"review-loop-budget\" :: Text"
     <> "\nlet coordinatorName = \"review-flow-coordinator-budget\" :: Text"
     <> "\nlet sourcePlan = ComponentReview")
-  script owner2 "review-flow-loop"
+  startReview owner2
   limited <- activation
   candidate <- checkpoint (checkActor limited) "review-flow.txt" "budget candidate\n" "budget source"
   void $ turn (checkActor limited)
@@ -104,7 +112,7 @@ failurePaths = do
     <> "\nlet limit = 1 :: Int\nlet campaignName = \"review-loop-stale\" :: Text"
     <> "\nlet coordinatorName = \"review-flow-coordinator-stale\" :: Text"
     <> "\nlet sourcePlan = ComponentReview")
-  script owner3 "review-flow-loop"
+  startReview owner3
   mismatched <- activation
   actual <- checkpoint (checkActor mismatched) "review-flow.txt" "different source\n" "mismatch source"
   void $ turn (checkActor mismatched)
@@ -126,7 +134,7 @@ sourcePreflight = do
     <> "\nlet limit = 2 :: Int\nlet campaignName = \"review-loop-missing\" :: Text"
     <> "\nlet coordinatorName = \"review-flow-coordinator-missing\" :: Text"
     <> "\nlet sourcePlan = RequiresSiblingCommits [" <> gitOidLiteral sibling <> "]")
-  script owner "review-flow-loop"
+  startReview owner
   worker <- activation
   partial <- checkpoint (checkActor worker) "review-flow.txt" "component only\n" "partial component"
   void $ turn (checkActor worker)
@@ -142,7 +150,7 @@ sourcePreflight = do
     <> "\nlet limit = 2 :: Int\nlet campaignName = \"review-loop-partial\" :: Text"
     <> "\nlet coordinatorName = \"review-flow-coordinator-partial\" :: Text"
     <> "\nlet sourcePlan = ComponentReview")
-  script owner2 "review-flow-loop"
+  startReview owner2
   worker2 <- activation
   partial2 <- checkpoint (checkActor worker2) "review-flow.txt" "component only\n" "partial component"
   void $ turn (checkActor worker2)
@@ -165,7 +173,7 @@ emptyFindings = do
     <> "\nlet limit = 2 :: Int\nlet campaignName = \"review-loop-empty\" :: Text"
     <> "\nlet coordinatorName = \"review-flow-coordinator-empty\" :: Text"
     <> "\nlet sourcePlan = ComponentReview")
-  script owner "review-flow-loop"
+  startReview owner
   worker <- activation
   candidate <- checkpoint (checkActor worker) "review-flow.txt" "empty findings\n" "empty findings source"
   void $ turn (checkActor worker)
@@ -204,11 +212,11 @@ effectfulRouting = do
   assertCell owner "owner receives one escalation notice"
     "length (flowNotices state) == 1"
   void $ turn owner
-    "let selected = Candidate sourceHead [] []\nresult <- semanticReviewChoice (ReviewContext task selected (Repair selected [\"scope is unclear\"]) 0 1 [])\ninspectFull (show result)"
+    "let selected = Candidate sourceHead [] []\nresult <- semanticReviewChoice (ReviewContext work selected (Repair selected [\"scope is unclear\"]) 0 1 [])\ninspectFull (show result)"
   assertCell owner "semantic route without criteria returns typed parent escalation"
     "case result of { ReviewRouteResult (EscalateReview _) RouteCriteriaMissing -> True; _ -> False }"
   void $ turn owner
-    "result <- semanticReviewChoice (ReviewContext task selected (Repair selected []) 0 1 [])\ninspectFull (show result)"
+    "result <- semanticReviewChoice (ReviewContext work selected (Repair selected []) 0 1 [])\ninspectFull (show result)"
   assertCell owner "empty Repair stays on bounded same-reviewer correction path"
     "case result of { ReviewRouteResult HonorReview DeterministicRoute -> True; _ -> False }"
   void $ turn owner
@@ -329,11 +337,11 @@ lateCandidate = do
     <> "\nlet limit = 1 :: Int\nlet campaignName = \"review-late-source\" :: Text"
     <> "\nlet coordinatorName = \"review-late-coordinator\" :: Text"
     <> "\nlet sourcePlan = ComponentReview")
-  script owner "review-flow-late-setup"
-  worker <- activation
-  candidate <- checkpoint (checkActor worker) "review-flow.txt" "late candidate\n" "settled before review subscription"
-  void $ turn (checkActor worker) ("respond (Produced (Candidate " <> gitOidLiteral candidate <> " [] []))")
-  script owner "review-flow-late-start"
+  candidate <- startReviewAfter owner $ do
+    worker <- activation
+    candidate <- checkpoint (checkActor worker) "review-flow.txt" "late candidate\n" "settled before review subscription"
+    void $ turn (checkActor worker) ("respond (Produced (Candidate " <> gitOidLiteral candidate <> " [] []))")
+    pure candidate
   reviewer <- activation
   headSeen <- git (checkActor reviewer) ["rev-parse", "HEAD"]
   check "late subscription preserves the original exact candidate" (headSeen == candidate)
@@ -355,7 +363,7 @@ reviewerProgress = do
     <> "\nlet limit = 1 :: Int\nlet campaignName = \"review-progress\" :: Text"
     <> "\nlet coordinatorName = \"review-progress-coordinator\" :: Text"
     <> "\nlet sourcePlan = ComponentReview")
-  script owner "review-flow-loop"
+  startReview owner
   worker <- activation
   candidate <- checkpoint (checkActor worker) "review-flow.txt" "progress candidate\n" "source before reviewer progress"
   void $ turn (checkActor worker) ("respond (Produced (Candidate " <> gitOidLiteral candidate <> " [] []))")
