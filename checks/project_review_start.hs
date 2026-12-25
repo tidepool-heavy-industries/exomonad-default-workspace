@@ -1,4 +1,4 @@
 initialState <- pollResponse worker
 let ResponseReady initialAnswer = initialState
 let Produced initialCandidate = responseValue initialAnswer
-(reviewer, reviewQuestions) <- reviewCandidate currentModel task (RetainedImplementer (responseActor worker)) initialCandidate
+Right (reviewer, reviewQuestions) <- reviewCandidate currentModel work (RetainedImplementer (responseActor worker)) initialCandidate

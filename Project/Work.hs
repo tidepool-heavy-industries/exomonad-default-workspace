@@ -26,7 +26,7 @@ import Tidepool.Effects.Core
   ( Actor, ActorContext, AgentLaunch, AgentInspection, AgentControl, Commands
   , BoundWorktree, WorktreeRegistry, WorktreeAllocation, WorktreeIntegration
   , Notifications, Jev, Console, Reflect, Source, Journal, RepoEvent, ResourceScopes, Sleep, GitRef (..))
-import Tidepool.Agent.Contract (AgentSpec)
+import Tidepool.Agent.Contract (AgentSpec, ConcurrentEffects, HasInstalledAgentApi, KnownToolEffects)
 import Tidepool.Model (Model, KnownFamily, SpawnAgent)
 import qualified AgentSpec as Installed
 import qualified Project.Tools as Tools
@@ -158,12 +158,22 @@ reviewContext request = Text.unlines
           , "Acceptance: " <> accept
           ], repairOwnerContext OwnerRepairs)
 
+-- A task reviewer can consult a specialist and start a fresh consumer.
+-- Both are fresh requests on the selected model. Neither needs to fork.
+type TaskReviewEffects modelFamily = SpawnAgent modelFamily ': WorkspaceEffects
+
+taskReviewerSpec :: KnownFamily modelFamily => Model modelFamily
+  -> AgentSpec (Tools.WorkspaceTools (TaskReviewEffects modelFamily)) (TaskReviewEffects modelFamily)
+taskReviewerSpec _ = Installed.agentSpec
+
 reviewCandidate
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
   => Model modelFamily -> Task -> RepairOwner -> Candidate
   -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
 reviewCandidate model work owner candidate =
-  requestReview model (taskName work <> " review") (ReviewRequest (AssignedTask work) candidate owner)
+  reviewWith ((defaultSpawnOptions model (taskReviewerSpec model))
+    { spawnPermissions = modelPermissions [allowSpawnAgent model] })
+    (taskName work <> " review") (ReviewRequest (AssignedTask work) candidate owner)
 
 reviewCommit
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
@@ -190,16 +200,22 @@ unownedPaths base candidate owned = do
     (Nothing, Right stat, Cmd.CommandClean) -> pure [path | (_, _, path) <- numstatFiles stat, path `notElem` owned]
     unavailable -> error ("unownedPaths: git diff --numstat " <> Text.unpack range <> " failed: " <> show unavailable)
 
--- Each exact-source review chooses its own workspace and installed API.
+-- Direct requests and exact-scope reviews keep the ordinary workspace row.
 requestReview
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
   => Model modelFamily -> Text -> ReviewRequest
   -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
-requestReview model name input = do
+requestReview model = reviewWith (defaultSpawnOptions model workspaceAgentSpec)
+
+reviewWith
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects
+     , HasInstalledAgentApi tools child, KnownEffects child, KnownToolEffects child, ConcurrentEffects child)
+  => SpawnOptions modelFamily tools child -> Text -> ReviewRequest
+  -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
+reviewWith options name input = do
   spawned <- spawnSubagent (FreshCtx (reviewContext input))
     (ForkWorktree (atRef (GitRef (renderGitOid (candidateCommit (reviewInput input))))))
-    ((defaultSpawnOptions model workspaceAgentSpec)
-      { spawnInstructions = Just (projectPrompt "review"), spawnLabel = Just name })
+    (options { spawnInstructions = Just (projectPrompt "review"), spawnLabel = Just name })
   case spawned of
     Left issue -> pure (Left (WorkSpawnRefused issue))
     Right reviewer -> do
