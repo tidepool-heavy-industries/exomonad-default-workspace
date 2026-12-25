@@ -18,34 +18,30 @@ import qualified Jev.Operators as J
 import Jev.Operators (Packet ((:=)))
 import Tidepool.Actors.Exomonad
 import Tidepool.Agent.Contract (AgentSpec)
-import Tidepool.Model (Model, KnownFamily, modelPermissions, allowSpawnAgent)
+import Tidepool.Model (Model, KnownFamily)
 import qualified AgentSpec as Installed
 import qualified Project.Tools as Tools
 import Tidepool.Aeson.Value (object, (.=))
-import Tidepool.Effects.Core (GitRef (..), Jev, Commands, Console)
+import Tidepool.Effects.Core (GitRef (..), Jev)
 import Tidepool.Worktree (renderGitOid)
 import Exomonad.Contrib.Types
 import Project.Work
   ( WorkAdmissionError (..), projectPrompt, reviewContext )
 import Exomonad.Contrib.ReviewFlow
 
--- The flow grants this reviewer the effects needed by its actual tool record.
--- Broader project operations remain with the owner that coordinates delivery.
-type ReviewerEffects = '[Replies, Watches, BoundWorktree, Commands, Console, Jev, Reflect, ActorContext]
-
 reviewerSpec :: AgentSpec (Tools.WorkspaceTools ReviewerEffects) ReviewerEffects
 reviewerSpec = Installed.agentSpec
 
 defaultReviewFlowPolicy :: KnownFamily modelFamily => Model modelFamily -> ReviewFlowPolicy modelFamily
-defaultReviewFlowPolicy model = ReviewFlowPolicy
-  { flowModelPermissions = modelPermissions [allowSpawnAgent model]
+defaultReviewFlowPolicy reviewerModel = ReviewFlowPolicy
+  { flowReviewerModel = reviewerModel
   , flowRepairLimit = 2
   , flowSourcePlan = ComponentReview
   , flowReviewChoice = \_ _ -> HonorReview
   , flowEscalationCriteria = []
   , flowCompleted = Nothing
   , flowIntegration = Nothing
-  , flowReviewer = \sourcePlan request evidence -> do
+  , flowReviewer = \model sourcePlan request evidence -> do
       let instructions = projectPrompt "review" <>
             "\nReview the exact candidate and return Accepted or concrete Repair findings. Do not execute additional checks or modify source; the flow owns executed checks. Distinguish retained execution evidence from inspection. Keep questions pending through progress.\n"
           context = reviewContext request <> reviewScope sourcePlan

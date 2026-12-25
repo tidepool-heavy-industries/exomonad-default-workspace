@@ -359,6 +359,9 @@ reviewerProgress = do
   worker <- activation
   candidate <- checkpoint (checkActor worker) "review-flow.txt" "progress candidate\n" "source before reviewer progress"
   void $ turn (checkActor worker) ("respond (Produced (Candidate " <> gitOidLiteral candidate <> " [] []))")
+  awaitCellBy owner "candidate reaches review before the reviewer handles its request"
+    "\\stage -> case stage of { ReviewingCandidate _ -> True; ReviewStopped reason -> error (T.pack (show reason)); _ -> False }"
+    "flowStage <$> R.call (reviewSnapshot (R.client flow)) ()"
   reviewer <- activation
   void $ turn owner "before <- R.call (reviewSnapshot (R.client flow)) ()"
   void $ turn (checkActor reviewer)

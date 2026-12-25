@@ -27,7 +27,7 @@ module Exomonad.Contrib.ReviewFlow
   , ReviewRouteResult (..)
   , ReviewRouteEvidence (..)
   , ReviewSourcePlan (..)
-  , ReviewFlowPolicy (..)
+  , ReviewFlowPolicy (..), ReviewerEffects
   , reviewFlow
   , reviewFlowWith
   , checkedReviewFlow
@@ -44,12 +44,12 @@ import qualified Tidepool.Actor as Actor
 import qualified Tidepool.Actor.Record as R
 import qualified Tidepool.Command as Cmd
 import Tidepool.Actors.Exomonad
-import Tidepool.Effects.Core (GitRef (..), Jev, WorktreeHandle (..), WorktreeIntegration, ActorLocal, Commands)
+import Tidepool.Effects.Core (GitRef (..), Jev, WorktreeHandle (..), WorktreeIntegration, ActorLocal, Commands, Console)
 import Tidepool.Actors.Worktree (boundWorktree, observeSubmission)
 import Tidepool.Worktree (WorktreeReceipt (..), WorktreeError, SubmissionObservation (..), HeadState (..), MergeOutcome, renderGitOid, renderWorktreeError, renderWorktreeId, workspaceFor)
 import qualified Exomonad.Contrib.Merge as Merge
 import Tidepool.Agent.Reply (requestIdNumber)
-import Tidepool.Model (KnownFamily, SpawnAgent, ModelPermissions)
+import Tidepool.Model (KnownFamily, Model, SpawnAgent, allowSpawnAgent, modelPermissions)
 import Exomonad.Contrib.CheckResults
 import Exomonad.Contrib.CheckPlan (PlanCheck (..), PlanStart (..), PlanReport (..), startCheckPlanInto, planPassed, planSummary)
 import Exomonad.Contrib.Types
@@ -89,7 +89,7 @@ data ReviewSourcePlan = ComponentReview | RequiresSiblingCommits [GitOid]
 -- Disposition may stop on a project-specific finding, but cannot upgrade a
 -- repair request into acceptance. The exact candidate check runs first.
 data ReviewFlowPolicy modelFamily = ReviewFlowPolicy
-  { flowModelPermissions :: ModelPermissions
+  { flowReviewerModel :: Model modelFamily
   , flowRepairLimit :: Int
   , flowSourcePlan :: ReviewSourcePlan
   -- Used by reviewFlow; reviewFlowWith supplies an effectful choice instead.
@@ -101,7 +101,7 @@ data ReviewFlowPolicy modelFamily = ReviewFlowPolicy
   , flowCompleted :: Maybe (R.Send ReviewCompletion)
   , flowIntegration :: Maybe Merge.MergeTarget
   , flowReviewer :: forall effects. (Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
-      => ReviewSourcePlan -> ReviewRequest -> Text
+      => Model modelFamily -> ReviewSourcePlan -> ReviewRequest -> Text
       -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
   , flowCorrectionInstructions :: Text
   , flowRepairInstructions :: Text
@@ -240,9 +240,12 @@ data ReviewFlow mode = ReviewFlow
   , reviewEvents :: mode :- Event ReviewEvent
   } deriving Generic
 
+-- A coordinator must hold every effect it delegates to its reviewer.
+type ReviewerEffects = '[Replies, Watches, BoundWorktree, Commands, Console, Jev, Reflect, ActorContext]
+
 type ReviewFlowEffects modelFamily = R.LocalEffects ReviewFlow
-  '[SpawnAgent modelFamily, Replies, Watches, ActorContext, AgentLaunch, AgentControl, BoundWorktree
-   , WorktreeIntegration, Notifications, Jev, Commands, Actor, Reflect]
+  (SpawnAgent modelFamily ': AgentLaunch ': AgentControl ': WorktreeIntegration
+   ': Notifications ': Actor ': ReviewerEffects)
 type CheckedReviewEffects modelFamily = ReviewFlowEffects modelFamily
 
 data ReviewRun = ReviewRun
@@ -338,7 +341,7 @@ buildReviewFlow
   -> (forall selected. Member Jev selected => ReviewContext -> Eff selected ReviewRouteResult)
   -> ActorSpec ReviewFlow effects
 buildReviewFlow profile prepareSource owner task policy implementer checkPlan choose =
-  R.withModelPermissions (flowModelPermissions policy) $
+  R.withModelPermissions (modelPermissions [allowSpawnAgent (flowReviewerModel policy)]) $
   R.definition "review-flow" profile ReviewFlow
     { flowStateField = ReviewFlowState
         { flowStage = AwaitingCandidate, flowRepairCount = 0, flowCorrectionUsed = False
@@ -649,7 +652,7 @@ buildReviewFlow profile prepareSource owner task policy implementer checkPlan ch
       reports <- R.gets flowCheckReports
       let evidence = Text.intercalate "\n" [planSummary report | (candidate, report) <- reports, candidate == exact]
           request = ReviewRequest (AssignedTask task) exact OwnerRepairs
-      admitted <- flowReviewer policy (flowSourcePlan policy) request evidence
+      admitted <- flowReviewer policy (flowReviewerModel policy) (flowSourcePlan policy) request evidence
       case admitted of
         Left refusal -> do
           case refusal of
