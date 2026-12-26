@@ -174,7 +174,7 @@ observeFrom detectors current mode key items = select <$> mapM readCall calls
       result <- Map.lookup "value" fields
       pure $ case classify result of
         Nothing -> Break
-        Just key -> Hit (Sample ref (Authored key) name "" "" Nothing)
+        Just tag -> Hit (Sample ref (Authored tag) name "" "" Nothing)
     parser "bash" = Just (\ref args -> command ref args prose)
     parser "write_stdin" = Just poll
     parser "edit" = Just change
