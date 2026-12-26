@@ -157,6 +157,27 @@ inspectionOnly items = not (null tools) && all inspecting tools
     tools = [name | TurnToolCall _ name _ <- items]
     inspecting name = elem name ["commit_hunk","line_history","blame","git_log","xref","find_files","search_text","git_diff","browse","recall_page"]
 
+-- A context replacement can leave the results of one inspection batch
+-- on adjacent snapshots. Join only a complete bijection. observeFrom
+-- still verifies each original against the issuing request and actor.
+inspectionBatch :: [ConversationTurn] -> Maybe (ConversationTurn, [ConversationTurn])
+inspectionBatch recent = do
+  let (pieces, earlier) = span resultOnly recent
+  guard (not (null pieces))
+  issuing : rest <- pure earlier
+  TurnCompleted _ <- pure (turnState issuing)
+  let items = turnItems issuing ++ concatMap turnItems (reverse pieces)
+      calls = [key | TurnToolCall key _ _ <- items]
+      results = [key | TurnToolResult key _ <- items]
+  guard (inspectionOnly items && nub calls == calls && sort calls == sort results)
+  pure (issuing {turnItems = items}, rest)
+  where
+    resultOnly t = case turnState t of
+      TurnUnknown -> not (null (turnItems t)) && all result (turnItems t)
+      _ -> False
+    result TurnToolResult {} = True
+    result _ = False
+
 -- Count rounds, not parallel calls. Mixed outcomes cannot establish a
 -- single episode. Using a slot ends a survey but cannot clear a failed job.
 observe :: Monad m => Source m -> Text -> [TurnItem] -> m Round
@@ -237,7 +258,7 @@ history :: forall m. Monad m => [Detector] -> (ResultReference -> m (Maybe Value
 history detectors fetch current turns = case break ((== resultRequest (source current)) . turnIdentity) turns of
   (_, []) -> pure (Window [Unknown])
   (past, _:_) -> do
-    earlier <- readPrior 3 (filter (not . mailbox) (reverse past))
+    earlier <- readPrior 3 (reverse past)
     pure (Window (Hit current : earlier))
   where
     mailbox t = not (null (turnItems t)) && all isInput (turnItems t)
@@ -246,6 +267,11 @@ history detectors fetch current turns = case break ((== resultRequest (source cu
     readPrior :: Int -> [ConversationTurn] -> m [Round]
     readPrior 0 _ = pure []
     readPrior _ [] = pure [Unknown | length turns >= depth]
+    readPrior n (t:ts) | mailbox t = readPrior n ts
+    readPrior n recent@(t:_)
+      | signal current == Inspecting, TurnUnknown <- turnState t = case inspectionBatch recent of
+          Just (issuing, earlier) -> readPrior n (issuing : earlier)
+          Nothing -> pure [Unknown]
     readPrior n (t:ts) = case turnState t of
       TurnCompleted _ -> do
         prior <- observeFrom detectors (Just current) (Historical fetch) (turnIdentity t) (turnItems t)
