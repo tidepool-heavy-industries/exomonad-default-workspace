@@ -151,7 +151,7 @@ inspectionOnly :: [TurnItem] -> Bool
 inspectionOnly items = not (null tools) && all inspecting tools
   where
     tools = [name | TurnToolCall _ name _ <- items]
-    inspecting name = elem name ["find_files","search_text","git_diff","browse","recall_page"]
+    inspecting name = elem name ["xref","find_files","search_text","git_diff","browse","recall_page"]
 
 -- Count rounds, not parallel calls. Mixed outcomes cannot establish a
 -- single episode. Using a slot ends a survey but cannot clear a failed job.

@@ -9,7 +9,7 @@
 module Project.Lenses
   ( Inspection(..), inspection
   , Find(..), Search(..), Diff(..), Recipe, findFiles, searchText, gitDiff
-  , arguments, execute, finish
+  , arguments, execute, finish, inspect
   ) where
 
 import Control.Monad.Freer (Eff, Member)
