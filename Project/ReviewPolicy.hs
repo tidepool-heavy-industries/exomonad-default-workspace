@@ -19,7 +19,7 @@ import Jev.Operators (Packet ((:=)))
 import Tidepool.Actors.Exomonad
 import Tidepool.Agent.Contract (AgentSpec)
 import Tidepool.Model (Model, KnownFamily)
-import qualified AgentSpec as Installed
+import qualified Project.WorkspaceSpec as Installed
 import qualified Project.Tools as Tools
 import Tidepool.Aeson.Value (object, (.=))
 import Tidepool.Effects.Core (GitRef (..), Jev)

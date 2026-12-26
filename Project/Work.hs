@@ -13,7 +13,7 @@
 module Project.Work
   ( task, projectPrompt, taskContext, reviewContext, decisionContext
   , withDecision, updateDecision, designQuestion, raiseQuestion, resolveQuestion
-  , WorkspaceEffects, workspaceAgentSpec, CodingEffects, coderSpec, coderSpecFor, WorkAdmissionError (..)
+  , WorkspaceEffects, workspaceAgentSpec, CodingEffects, CodingRequirements, coderSpec, coderSpecFor, WorkAdmissionError (..)
   , spawnTask, implement, reviewCandidate, reviewCommit, requestReview, repair
   , candidateAtSubmission, reviewCandidateAtSubmission, admitReviewedCheckpoint
   , requestIncorporation, consultDesign, unownedPaths
@@ -31,7 +31,7 @@ import Tidepool.Effects.Core
 import Tidepool.Agent.Contract (AgentSpec (afterTurn), ConcurrentEffects, HasInstalledAgentApi, KnownToolEffects)
 import Tidepool.Introspection (Introspection)
 import Tidepool.Model (Model, KnownFamily, SpawnAgent)
-import qualified AgentSpec as Installed
+import qualified Project.WorkspaceSpec as Installed
 import qualified Project.Tools as Tools
 import qualified Project.Watchdog as Watchdog
 import Tidepool.Worktree (renderGitOid)

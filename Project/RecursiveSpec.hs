@@ -6,7 +6,7 @@ module Project.RecursiveSpec (RecursiveEffects, recursiveSpec) where
 
 import Tidepool.Agent.Contract (AgentSpec)
 import Tidepool.Model (Model, KnownFamily, ForkAgent, SpawnAgent)
-import qualified AgentSpec as Installed
+import qualified Project.WorkspaceSpec as Installed
 import qualified Project.Tools as Tools
 import Project.Work (WorkspaceEffects)
 

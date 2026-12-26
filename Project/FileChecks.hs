@@ -5,7 +5,7 @@
 -- | Pure checks run in the same notebook as the installed coding spec.
 module Project.FileChecks (checks, hostedChecks) where
 
-import qualified AgentSpec as Installed
+import qualified Project.WorkspaceSpec as Installed
 import Data.Either (isLeft)
 import Data.Text (Text)
 import qualified Data.Text as T
