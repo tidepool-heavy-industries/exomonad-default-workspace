@@ -9,7 +9,8 @@ module Project.InvestigationsStore
   ( Mode (..), Phase (..), Cleanup (..), Stage (..), Assignment (..)
   , Snapshot (..), Finding (..), Command (..), Output (..), Exit (..)
   , Failure (..), Publication, Recovery (..), create, checkpoint, saved, recover
-  , startup, summary, active, interrupt, tombstone, validKey, decodeSnapshot, document
+  , startup, summary, DiscardIssue (..), discardSaved
+  , active, interrupt, tombstone, validKey, decodeSnapshot, document
   ) where
 
 import Control.Monad.Freer (Eff, Member)
@@ -76,12 +77,16 @@ type Publication = Either Failure File.FileReference
 data Recovery = Saved Snapshot | Unreadable Text Failure | NotUpdated Snapshot Failure
   deriving (Eq, Show)
 
+data DiscardIssue = StillActive | SnapshotChanged | CannotDiscard Failure
+  deriving (Eq, Show)
+
 instance Display Snapshot where displayTree = displayTree . summary
 instance Display Finding where displayTree = displayTree . statement
 instance Display Recovery where
   displayTree (Saved snap) = displayTree snap
   displayTree issue = displayTree (T.pack (show issue))
 instance Display Failure where displayTree = displayTree . T.pack . show
+instance Display DiscardIssue where displayTree = displayTree . T.pack . show
 
 directory :: Text
 directory = ".exomonad/state/investigations"
@@ -121,10 +126,19 @@ decodeSnapshot name value = do
   Format v snap <- either (Left . InvalidSnapshot) Right (resultToEither (fromJSON value))
   if v /= 1 then Left (InvalidSnapshot "Unsupported investigation format.")
   else if not (validKey name) || name /= key snap then Left (InvalidSnapshot "Mismatched key.")
+  else if command snap /= Nothing && not (null (assignments snap))
+    then Left (InvalidSnapshot "A command cannot also own worker assignments.")
+  else if phase snap == Discarded && snap /= tombstone snap
+    then Left (InvalidSnapshot "Discarded investigation still contains results.")
+  else if not (active snap) && (cleanup snap == Pending || any live (assignments snap))
+    then Left (InvalidSnapshot "Terminal investigation still reports active work.")
+  else if active snap && cleanup snap == Released
+    then Left (InvalidSnapshot "Active investigation reports released resources.")
   else if any (not . belongsTo snap) (findings snap)
     then Left (InvalidSnapshot "Finding has no matching worker request.")
   else Right snap
   where
+    live a = stage a == Queued || stage a == Working
     belongsTo snap f = any (\a -> worker a == Just (foundBy f) && request a == Just (foundOn f))
       (assignments snap)
 
@@ -165,41 +179,62 @@ readSnapshots inspect = do
     Left issue -> pure [Unreadable directory (Storage issue)]
     Right files -> mapM readOne [name | file <- files, Just name <- [T.stripSuffix ".json" file]]
   where
-    readOne name
-      | not (validKey name) = pure (Unreadable name (InvalidKey name))
-      | otherwise = do
-          readBack <- File.readSnapshot (path name)
-          case readBack of
-            Left problem -> pure (Unreadable name (Storage problem))
-            Right file -> case eitherDecode (File.snapshotText file) of
-              Left problem -> pure (Unreadable name (InvalidSnapshot problem))
-              Right value -> case decodeSnapshot name value of
-                Left problem -> pure (Unreadable name problem)
-                Right snap -> inspect (File.snapshotReference file) snap
+    readOne name = readEntry name >>= either (pure . Unreadable name) (uncurry inspect)
+
+readEntry :: Member FsRead e => Text -> Eff e (Either Failure (File.FileReference, Snapshot))
+readEntry name
+  | not (validKey name) = pure (Left (InvalidKey name))
+  | otherwise = do
+      readBack <- File.readSnapshot (path name)
+      pure $ do
+        file <- either (Left . Storage) Right readBack
+        value <- either (Left . InvalidSnapshot) Right (eitherDecode (File.snapshotText file))
+        snap <- decodeSnapshot name value
+        Right (File.snapshotReference file, snap)
+
+-- | After closing a handle or restarting, discard only the exact terminal
+-- observation the owner reviewed. A newer observation needs a new decision.
+discardSaved :: (Member FsRead e, Member FsWrite e)
+             => Snapshot -> Eff e (Either DiscardIssue Snapshot)
+discardSaved expected
+  | active expected = pure (Left StillActive)
+  | otherwise = do
+      entry <- readEntry (key expected)
+      case entry of
+        Left issue -> pure (Left (CannotDiscard issue))
+        Right (ref, observed)
+          | observed /= expected -> pure (Left SnapshotChanged)
+          | otherwise -> do
+              let empty = tombstone observed
+              result <- checkpoint ref empty
+              pure (either (Left . CannotDiscard) (const (Right empty)) result)
 
 summary :: Snapshot -> Text
 summary snap = key snap <> " " <> T.pack (show (phase snap))
   <> ", " <> T.pack (show (length (findings snap))) <> " verified"
-  <> case blockers snap of
-       first : _ -> ", " <> T.take 160 first
-       [] -> case command snap >>= exit of
-         Just outcome -> ", " <> T.take 120 (T.pack (show outcome))
-         Nothing -> case reverse (findings snap) of
-           [] -> ""
-           first : _ -> ", " <> T.take 160 (statement first)
-  <> case cleanup snap of
-       Released -> ""
-       Pending -> ", cleanup pending"
-       Incomplete _ -> ", cleanup incomplete"
+  <> latest <> issue <> release
+  where
+    concise = T.unwords . T.words . T.take 120
+    latest = case reverse (findings snap) of
+      [] -> ""
+      first : _ -> ", " <> concise (statement first)
+    issue = case blockers snap of
+      first : _ -> ", " <> concise first
+      [] -> maybe "" ((", " <>) . concise . T.pack . show) (command snap >>= exit)
+    release = case cleanup snap of
+      Released -> ""
+      Pending -> ", cleanup pending"
+      Incomplete [] -> ", cleanup incomplete"
+      Incomplete (first : _) -> ", cleanup incomplete, " <> concise first
 
 startup :: (Member FsRead e, Member FsWrite e) => Eff e Text
 startup = do
   records <- recover
   let observations = [line item | item <- records, visible item]
   pure $ if null observations then "" else T.unlines
-    ("Prior investigations. Live workers and heap state ended. Inspect saved evidence before deciding whether to resume." : observations)
+    ("Prior investigations. Live workers and heap state ended. Inspect Project.Investigations.saved before deciding whether to resume." : observations)
   where
-    visible (Saved snap) = phase snap /= Discarded
+    visible (Saved snap) = phase snap /= Discarded || cleanup snap /= Released
     visible _ = True
     line (Saved snap) = summary snap
     line (Unreadable name problem) = name <> " unreadable, " <> T.take 160 (T.pack (show problem))
