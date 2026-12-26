@@ -10,6 +10,7 @@ module Project.Sandbox (runAt, python, sourcePath, validOid) where
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Project.Inspect as I
 import qualified Project.Lenses as L
 import Tidepool.Actors.Exomonad (GitOid, Watches, renderGitOid)
 import qualified Tidepool.Command as Cmd
@@ -38,16 +39,7 @@ runAt revision roots args
 -- Keep sandbox lifetimes within the command owner's memory and cleanup limits.
 -- All file extraction and candidate execution share one disposable namespace.
 command :: Runs e => [Text] -> Eff e Result
-command args = do
-  started <- Cmd.tryStart (Cmd.withMemory (Cmd.MiB 512) (Cmd.argv args))
-  case started of
-    Left problem -> pure (Left (Cmd.renderCommandError problem))
-    Right job -> do
-      result <- Cmd.await job
-      pure $ case (Cmd.stdout result, Cmd.commandCleanup (Cmd.commandResult result)) of
-        (Right output, Cmd.CommandClean) -> Right (job, output)
-        (out, cleanup) -> Left (T.pack (show (job, cleanup)) <> " " <>
-          maybe (either (T.pack . show) id out) (T.takeEnd 1200) (Cmd.failure result))
+command args = I.checked (Cmd.withMemory (Cmd.MiB 512) (Cmd.argv args))
 
 python :: [Text]
 python = ["/run/current-system/sw/bin/python3", "-I", "-B"]
