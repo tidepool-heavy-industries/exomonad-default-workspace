@@ -1,89 +1,97 @@
-# Compose engineering work in Haskell
+# From a failing check to a verified change
 
-Use ordinary functions and `do` notation for a known sequence. Commands, typed
-readiness, semantic judgments and follow-up actions compose without another
-workflow interpreter. Keep original evidence handles and show a compact typed
-projection. A model actor is useful for open investigation; a record actor is
-useful for ongoing sources, queries or private serialized state.
+## Follow a failing assertion
 
-## Commands and suspended continuations
+For a range test reporting one extra line, compare the expected endpoints
+with the code that calculates the last line. Reproduce the error at the
+boundary and one line either side. Keep those cases for the repair.
 
-`Cmd.run command` starts once and awaits terminal completion. `Cmd.await job`
-continues the same Haskell computation when that job settles. Nonzero exits are
-results; inspect outcome, stderr, output completeness and cleanup separately.
-`Cmd.observe options job` returns bounded status normally. It never transfers
-lifetime, cancels the command or reruns it.
+Use the tools installed for your actor. The shared Project modules support
+these ways to recover evidence.
 
-Commands start invocation-owned. Await unfinished work before returning, or explicitly
-transfer it: `Cmd.detach job` for an existing owned command, `Cmd.background command`
-for an actor-owned start with completion notice. A returned or captured handle
-alone does not extend lifetime. Scope exit cancels unfinished owned work while
-retaining cleanup; borrowed observers cannot cancel another owner's resource.
+- For a long `bash` check, set `focus` to the assertion, expected value and
+  actual value. The Project shell hook selects relevant parts of the bounded
+  result. Keep the job's `session_id`, source revision, command, exit status,
+  matched count and cleanup.
+- For a failed job, use `Project.Investigate.investigate` in the actor that
+  ran it. Pass that session ID and a list of owned files or directories.
+  A trailing slash marks a directory. An empty list leaves scope unassessed.
+  The report reads both retained streams. A quoted identifier can trigger
+  one search of the current checkout. Check its hits against the failed
+  revision. See `.exomonad/workspace/Project/INVESTIGATE.md`.
+- When an excerpt ends before the decisive line, use `read_output` with
+  the reported stream and offset. Mark retention gaps and decoding loss.
+  For a block of text already in hand, give `Project.Sift.sift` a focus,
+  byte budget and text. It keeps short inputs whole and ranks sections of
+  longer inputs.
 
-Compose `result request` projections as `Await`; `await` observes one `Await a`
-and returns `Either AwaitError a`. Await values compose applicatively, and
-`traverse` handles a collection without a separate batch primitive. Use
-`eitherOf` when the first terminal branch should decide, including failure.
-`R.start` explicitly creates a persistent record service with actor lifetime;
-returning from its creator's invocation does not cancel that service. Handlers
-without a hosted invocation use actor ownership for their work and remain
-serialized while suspended. Never wait for an event that requires another
-handler on the same mailbox to run; start independent work and consume its event
-instead.
+## Edit from a source page
 
-## Children and context
+With the coding tools, give `browse` the test's `path`. Include related files
+or ranges in `also`. A range starting at `firstLine` 75 runs through line
+314 by default, subject to file and output limits. Use `lastLine` for a
+specific inclusive end. Reuse the default `source` slot to page forward
+or choose a second slot to keep both batches visible.
 
-`spawnSubagent context workspace (defaultSpawnOptions model actualSpec)` creates one
-idle agent and returns `Either SpawnError AgentRef`; spawning does not start
-inference. A partial failure retains its cleanup handles. Capture the intended
-declarations, values, and context with `checkpoint model label` before choosing
-`ForkCtx captured`; `FreshCtx prompt` supplies an independent explicit prompt.
-Choose `SameDir` to share the actual writable files, index, and HEAD; choose an
-opaque `ExistingWorkspace` or `ForkWorktree seed` when the granted directory or
-selected committed source should differ. Workspace choice does not install tools
-or select compiled source.
+For a replacement, give `edit` the file path and ordered pairs in `edits`.
+Use an exact, unique `old` anchor. To insert text, repeat the anchor in
+`new` with the inserted material. Each pair sees earlier replacements.
+The file changes in a single version-checked write. For a whole file, pass
+`contents` to `write` and select mode `create` for a new path or `replace`
+for an open file.
 
-A `Model family` selects the provider family and its typed options. Captured
-context requires `ForkAgent family`; fresh context requires `SpawnAgent family`.
-Each child starts with empty model permissions. Set `spawnPermissions` explicitly
-with `modelPermissions` and exact `allowModelCall`, `allowForkAgent`, or
-`allowSpawnAgent` selections when that child needs those operations. The family
-in its effect list expresses the operation; the permission authorizes the selected
-model. The actor-local `currentModel` value denotes its own admitted selection.
+The committed preview supplies the next edit's base. The context update
+retires older versions of this file across slots, preserving other files
+in each batch. Check the update receipt if an older page remains visible.
+On conflict, browse the current source. Use `recall_page` with a marker's
+reference and optional one-based `entry` to recover historical evidence.
+Verify the diff and run the original failing case and its neighbors.
 
-Spawn and request ownership default to the parent actor's custody. A typed
-`request @Answer agent rawInput defaultRequestOptions` activates the agent and
-returns `Either RequestError (Request Answer)`; a refusal keeps the already
-spawned agent available for retry or retirement. `requestWithProgress` also
-returns an independent typed progress handle when updates matter. The request handle is its control identity.
-Use `result request` as an `Await` and `await` to observe it. `withScope` creates
-a runtime-owned delimiter; resources join only when their own options explicitly
-use `InScope scope`. Request, waiting, actor, and scope cleanup remain separate
-operations. Admission and presentation do not prove incorporation. Questions
-remain progress while the original delivery is pending; avoid circular waits on
-busy actors.
+## Keep a new tool's output current
 
-## Shared compositions and project policy
+Use `Project.Slots.single` inside a synchronous tool. Give it a domain,
+a slot name, a stable resource key, the observation and the display text.
+Return the page on the success side of `Either` and render that side with
+`Slots.present`. Install `Slots.recall` as `recall_page` once for every
+tool set that uses slots. The persona's `Persona.WebSlots.retain` stores
+a web page by URL this way.
 
-The pinned `Project` and `Exomonad.Contrib` modules are optional authored
-compositions over the core agent, request, actor, command, readiness, and
-worktree APIs. Create agents explicitly with their actual spec and workspace,
-then submit typed requests. A project may add event-source routing when several
-already-created requests need ongoing progress observation; that collector does
-not create agents or define a universal plan language. Configure the package
-imports for the composition you use.
+For several resources in one slot use `Slots.batch`. For a mutation, call
+`Slots.open` first. Use `Slots.active` to compare the live observation with
+the expected version. After publication pass the issued new version and
+its preview to `Slots.publish` in the same call. Follow `Project.Edit` for
+the conflict and durability cases.
 
-Keep publication, acknowledgment, incorporation, and executed checks as distinct
-facts. A `Candidate`'s `reportedChecks` are authored claims. Counted check
-evidence retains original commands, source, and terminal receipts.
-`ReviewedCheckpoint` retains the original exact reviewed proof; a new integration
-head needs its own executed `IntegrationCheck`. Unknown output, zero test matches,
-and source mismatch stop for the owner. ReviewFlow preserves those distinctions
-through bounded repair.
+## Divide independent changes
 
-Use [RECURSIVE-WORK.md](RECURSIVE-WORK.md) for optional project delivery,
-independent implementation, exact-candidate review, and checked integration.
-Load the boundary skill for commands, agent requests, routing, review, or cleanup;
-use qualified `Tidepool.Introspection.info` and `typeOf` for missing signatures
-when the workspace admits them. Registering an example proves
-neither that the current workspace compiled nor that live acceptance passed.
+Give each worker a source revision, owned paths, acceptance checks and the
+decision that would require help. For each bounded task, choose a worktree
+from the task's own commit. In `Project.WorkflowExamples`, give
+`admitFreshCandidates` a model and workspace/task pairs. Observe the batch
+with `awaitCandidates`. Use the captured variant `admitCandidates` when
+workers need the lead's notebook state. Keep `candidateAdmissions` alongside
+`candidateCheckpointRelease` for that variant.
+
+Inspect failed admissions, response failures and authored blockers
+individually. Compare each candidate with the checkout observed at reply
+time. Review the changes against the assigned base, check the evidence
+and integrate accepted commits. Run checks again on the integrated revision.
+
+## Give timely advice
+
+Compose `Project.Watchdog` rules with `<>` and install the set once with
+`watchWith` in `afterTurn`. Give each rule a distinct lower-case name.
+For `exactRule`, choose the timing (`First`, `Repeated` or `Third`) and give
+a detector that selects an action from the current sample. For `fuzzyRule`,
+choose `Repeated` or `Third`, then supply the evidence mode (`CommandPair` or
+`WithExplanation`), detector and one recognition question.
+
+For example, Haskell admits a pair of failures. Jev recognizes guessing at
+an API. The prepared advice suggests checking the identifier with `:info`.
+Keep diagnosis and repair in a model turn. Use `Advise` for a local hint.
+Give `Escalate` both a supervisor note and standalone advice.
+
+Route the hook's notifications through that single policy. It polls the
+previous matching turn's receipt for the intended recipient. Confirmed
+delivery suppresses a repeat. After abstention the next pair can still
+qualify. An uncertain send holds the retry.

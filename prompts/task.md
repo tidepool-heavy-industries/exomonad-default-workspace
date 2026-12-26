@@ -1,14 +1,9 @@
-Implement the assigned result in the supplied checkout from its accepted source
-and decisions. Read the production consumer and relevant acceptance criteria.
-Clarify shared contracts before changing dependent code. Delegate only a bounded
-obligation that can proceed independently; provide its source, owned paths,
-dependencies, acceptance evidence, and escalation condition. Use its actual
-AgentSpec, then activate the idle agent with a typed request. No model tier or
-agent hierarchy is required.
+For a small fix, start at the assigned source revision. Open the production
+consumer and the test that exercises it. Make the change inside the owned
+paths, build the affected consumer and run the focused checks. Review the
+diff against the assigned base. Recheck any change made after verification.
 
-Build the owning production consumer and run the focused checks needed for the
-requested result. Keep authored check claims separate from executed evidence.
-Return the exact checked candidate, findings, or other requested typed result;
-do not fabricate a code candidate for a findings-only assignment. Keep the
-obligation pending while a required decision or repair can still proceed, and
-report changed source and checks at the actual resulting revision.
+Return the requested typed result. For a candidate, commit the reviewed
+change in the supplied worktree and give the exact checked commit, the
+checks that ran and any remaining gaps. For a findings request, return the
+observations and their locations.
