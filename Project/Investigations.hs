@@ -14,7 +14,7 @@ module Project.Investigations
   ( Worker, math, files, Handle, start, startWith, background, backgroundWith
   , status, list, harvest, stop, discard, close
   , Status (..), Admission (..), Receipt (..), Ticket, Proposal, Result (..)
-  , propose, proposal, complete, decodeFinding
+  , propose, proposal, complete, decodeFinding, spawnDisposition
   , Mode (..), Phase (..), Cleanup (..), Stage (..), Assignment (..)
   , Snapshot (..), Finding (..), Command (..), Output (..), Exit (..)
   , Recovery (..), Failure (..), startup, saved, recover, summary, DiscardIssue (..), discardSaved
@@ -345,6 +345,18 @@ shouldNotify previous now = case mode snap of
       (Right _, Left _) -> True
       _ -> False
 
+-- | The actionable cause and the worker, if any, still requiring retirement.
+-- A partial failure retains the exact child even after confirmed cleanup.
+-- Keep the full receipt separately so a short notice can lead with the cause.
+spawnDisposition :: SpawnError -> (Text, Maybe AgentRef)
+spawnDisposition issue = case issue of
+  SpawnInvalidSpec invalid -> (shown invalid, Nothing)
+  SpawnRefused why -> (why, Nothing)
+  SpawnPartialFailure retained outcome why -> (why, case (retained, outcome) of
+    (_, SpawnCleanupConfirmed) -> Nothing
+    (SpawnRetainedActor child, _) -> Just child
+    (SpawnRetainedWorkspace _, _) -> Nothing)
+
 -- Start one idle agent per mailbox input. Request submission and event
 -- attachment do not wait for the worker to execute a model round.
 activate :: KnownFamily modelFamily => [Worker modelFamily] -> Submit -> Handler (WorkerEffects modelFamily) ()
@@ -357,13 +369,15 @@ activate plans submit = do
       launched <- launch w
       after <- case launched of
         Left issue -> do
-          let refusal = record (SpawnRefusal issue) . problem (shown issue) . assign Nothing Nothing Failed
-          case issue of
-            SpawnPartialFailure (SpawnRetainedActor child) _ _ ->
-              scheduleRetirement child (refusal state)
-            SpawnPartialFailure (SpawnRetainedWorkspace _) (SpawnCleanupUnconfirmed why) _ ->
-              pure (incomplete why (refusal state))
-            _ -> pure (refusal state)
+          let (cause, remaining) = spawnDisposition issue
+              identity = case issue of
+                SpawnPartialFailure (SpawnRetainedActor child) _ _ -> Just (agentIdentity child)
+                _ -> Nothing
+              failed = record (SpawnRefusal issue) . problem cause . assign identity Nothing Failed $ state
+              observed = case issue of
+                SpawnPartialFailure _ (SpawnCleanupUnconfirmed why) _ -> incomplete why failed
+                _ -> failed
+          maybe (pure observed) (\child -> scheduleRetirement child observed) remaining
         Right child -> do
           let childId = Just (agentIdentity child)
               refuse why = scheduleRetirement child . problem why . assign childId Nothing Failed

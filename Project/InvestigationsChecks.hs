@@ -7,7 +7,7 @@
 -- controlled reply or Stop, so reads exercise a genuinely unfinished request.
 module Project.InvestigationsChecks
   ( commands, agents, authority, restart, checks, pureChecks
-  , demoSpec, fileSpec, released, withExtraField, canonical ) where
+  , demoSpec, fileSpec, released, withExtraField, canonical, launchChecks ) where
 
 import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)
@@ -18,7 +18,9 @@ import qualified Project.Investigations as I
 import qualified Project.InvestigationsExamples as E
 import qualified Project.InvestigationsStore as S
 import qualified Tidepool.Agent.Contract as A
-import Tidepool.Actors.Exomonad (Actor, Replies, StopOutcome (..))
+import Tidepool.Actors.Exomonad
+  ( Actor, Replies, AgentRef, agentIdentity, StopOutcome (..)
+  , SpawnError (..), SpawnRetainedResources (..), SpawnCleanup (..) )
 import Tidepool.Aeson (Value (..), object, (.=), toJSON)
 import qualified Tidepool.Check as C
 import Tidepool.Effects.Core (FsRead)
@@ -42,6 +44,16 @@ withExtraField = object ["quarters" .= (1 :: Int), "dimes" .= (7 :: Int), "unche
 
 canonical :: I.Status -> Bool
 canonical state = map I.evidence (I.findings (I.snapshot state)) == [toJSON (E.Change 1 7)]
+
+-- Use a real incarnation to exercise the decision without stopping the owner.
+launchChecks :: AgentRef -> Bool
+launchChecks child =
+  let cause = "Provider attachment refused"
+      failure outcome = SpawnPartialFailure (SpawnRetainedActor child) outcome cause
+      observe outcome = case I.spawnDisposition (failure outcome) of
+        (detail, pending) -> (detail, agentIdentity <$> pending)
+  in observe SpawnCleanupConfirmed == (cause, Nothing)
+    && observe (SpawnCleanupUnconfirmed "release pending") == (cause, Just (agentIdentity child))
 
 pureChecks :: [(Text, Bool)]
 pureChecks =
@@ -104,6 +116,8 @@ commands = do
   owner <- C.root
   imports owner
   C.assertCell owner "investigation evidence and snapshot checks" "length IC.pureChecks == 16 && all snd IC.pureChecks"
+  C.assertCell owner "the launch cause leads the notice and confirmed cleanup needs no second stop"
+    "IC.launchChecks me"
   void $ C.turn owner $ T.unlines
     [ "let pendingRead = Cmd.withStdin (Cmd.argv [\"sh\",\"-c\",\"read line\"])"
     , "Right waiting <- I.backgroundWith I.Quiet me \"waiting\" pendingRead"
