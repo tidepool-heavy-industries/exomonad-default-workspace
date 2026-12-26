@@ -86,7 +86,7 @@ delegation :: Rules
 delegation = exactRule "delegation" Repeated detect
   where
     detect sample | Inspecting <- signal sample =
-      Just (Advise "Call coordinate with the assigned base and both regression goals.")
+      Just (Advise "Call coordinate with the base, disjoint assignments and integrated checks.")
     detect _ = Nothing
 
 openRequest, maskedExit, emptyPoll, paging, guessing, blocked :: Rules
