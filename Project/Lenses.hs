@@ -4,12 +4,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TypeOperators #-}
 
--- | Read-only inspection in one ordered context lane. Only the three
+-- | Read-only inspection in one ordered context lane. Only the fixed
 -- recipe constructors below select commands, even from Haskell.
 module Project.Lenses
   ( Inspection(..), inspection
   , Find(..), Search(..), Diff(..), Recipe, findFiles, searchText, gitDiff
-  , arguments, execute, finish, inspect
+  , arguments, inspect, execute, finish
+  , HistoryQuery(..), historyRecipe, recipeSlot
   ) where
 
 import Control.Monad.Freer (Eff, Member)
@@ -50,7 +51,7 @@ data Inspection mode = Inspection
   { find_files :: mode :- Sync (Call Find (Either Text Page))
   , search_text :: mode :- Sync (Call Search (Either Text Page))
   , browse :: mode :- Sync (Call Browse.Request (Either Text Browse.Page))
-  , recall_page :: mode :- Sync (Call Slots.Recall (Either Text Text))
+  , recall_page :: mode :- Sync (Call Slots.Recall (Either Text Page))
   , git_diff :: mode :- Sync (Call Diff (Either Text Page))
   } deriving (Generic)
 
@@ -67,9 +68,11 @@ inspection = Inspection
   , browse = presentWith (either id Slots.present) $ syncTool
       "Read path from firstLine (default 1) to lastLine (default 240 lines). Batch more ranges in also. Default slot source."
       Browse.readPage
-  , recall_page = presentWith (either id id) $ syncTool
-      "Recall a historical batch by its marker reference. Optional entry is 1-based."
-      (raiseContextOrdered . Slots.recall)
+  , recall_page = presentWith (either id Slots.present) $ syncTool
+      "Retrieve one earlier page by marker. Optional entry is 1-based. Replaces the recall slot. Use git_log or line_history to compare many commits." $
+      \request -> do
+        historical <- raiseContextOrdered (Slots.recall request)
+        traverse (Slots.single "inspection" "recall" "recall" []) historical
   , git_diff = presentWith (either id Slots.present) $ syncTool
       "Compare a full 40-hex base commit to HEAD. Excludes uncommitted edits. Optional literal relative paths. Default slot diff."
       (inspect . gitDiff)
@@ -83,16 +86,20 @@ inspect (Right recipe@(Recipe kind name args)) = do
   body <- raiseContextOrdered (execute recipe)
   traverse (Slots.single "inspection" name (label kind) args) body
 
-data Kind = Files | Matches | Changes
+data Kind = Files | Matches | Changes | GitHistory
 data Recipe = Recipe Kind Text [Text]
 
 arguments :: Recipe -> [Text]
 arguments (Recipe _ _ args) = args
 
+recipeSlot :: Recipe -> Text
+recipeSlot (Recipe _ name _) = name
+
 label :: Kind -> Text
 label Files = "files"
 label Matches = "search"
 label Changes = "diff"
+label GitHistory = "git_history"
 
 -- Bound the expanded path/glob product before materializing the full argv.
 -- A request including its slot should fit in a single observation.
@@ -114,13 +121,65 @@ findFiles (Find requested name) = do
   filters <- selections includeGlob (fmap (:[]) requested)
   prepare Files name (git ++ ["ls-files", "--cached", "--"] ++ map (":(glob)" <>) filters)
 
+resolvedCommit :: Text -> Either Text Text
+resolvedCommit oid
+  | T.length oid == 40 && T.all isHexDigit oid = Right (oid <> "^{commit}")
+  | otherwise = Left "Supply a full 40-hex commit."
+
 gitDiff :: Diff -> Either Text Recipe
-gitDiff (Diff oid requested name)
-  | T.length oid /= 40 || not (T.all isHexDigit oid) = Left "Supply the full 40-hex base commit."
-  | otherwise = do
-      files <- selections relative requested
-      prepare Changes name (git ++ ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
-        "--no-color", "--submodule=short", oid <> "^{commit}", "HEAD", "--"] ++ files)
+gitDiff (Diff oid requested name) = do
+  start <- resolvedCommit oid
+  files <- selections relative requested
+  prepare Changes name (git ++ ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
+    "--no-color", "--submodule=short", start, "HEAD", "--"] ++ files)
+
+-- The history tools share a default slot. Only a commit hunk accepts a
+-- revision, and all paths are literals rooted in the checkout.
+data HistoryQuery
+  = Recent (Maybe [Text]) | LogCount Text (Maybe [Text]) | LogMessage Text (Maybe [Text])
+  | CommitHunk Text [Text] | LineHistory Text Int Int | BlameLine Text Int
+
+historyRecipe :: HistoryQuery -> Maybe Text -> Either Text Recipe
+historyRecipe query requested = do
+  args <- case query of
+    Recent scope -> listing [] scope
+    LogCount term scope -> records term ["-S" <> term] scope
+    LogMessage term scope -> records term ["--fixed-strings", "--grep=" <> term] scope
+    -- A path-filtered log with -1 can walk back to an earlier change.
+    -- Inspect only this commit's tree, including roots and merge commits.
+    CommitHunk oid scope -> do
+      commit <- resolvedCommit oid
+      files <- selections relative (Just scope)
+      pure (["diff-tree", "--root", "--patch", "--diff-merges=first-parent"]
+        ++ flags ++ [commit, "--"] ++ files)
+    LineHistory raw first end -> do
+      file <- relative raw
+      range <- lineRange first end
+      pure (["log"] ++ flags ++ ["--max-count=5", "--patch", "-L", range <> ":" <> file, "HEAD", "--"])
+    BlameLine raw line -> do
+      file <- relative raw
+      range <- lineRange line line
+      pure ["blame", "--root", "--no-progress", "--no-ext-diff", "--no-textconv",
+        "--no-color-lines", "--no-color-by-age", "-l", "-L", range, "HEAD", "--", file]
+  prepare GitHistory requested (git ++ ["--literal-pathspecs"] ++ args)
+  where
+    flags = ["--no-show-signature", "--no-notes", "--no-ext-diff", "--no-textconv",
+             "--no-color", format, "--submodule=short"]
+    format = case query of
+      CommitHunk {} -> "--format=%H %s%nPatch limited to requested paths"
+      _ -> "--format=%H %s"
+    records term selector scope
+      | T.null (T.strip term) || T.any (`elem` ['\0','\n','\r']) term =
+          Left "Supply a nonblank single-line literal."
+      | otherwise = listing selector scope
+    listing selector scope = do
+      files <- selections relative scope
+      pure (["log"] ++ flags ++ ["--max-count=20", "--no-patch"] ++ selector ++ ["HEAD", "--"] ++ files)
+    -- Five 40-line selections fit within the ordinary 240-line source window.
+    lineRange first end
+      | first < 1 || end < first || end > 2147483647 || end - first >= 40 =
+          Left "Select 1-40 inclusive lines numbered from 1 through 2147483647."
+      | otherwise = Right (T.pack (show first) <> "," <> T.pack (show end))
 
 searchText :: Search -> Either Text Recipe
 searchText (Search regex requested filters linesAround name)
@@ -194,6 +253,7 @@ finish (Recipe kind _ _) evidence = case retainedStatus evidence of
       (Matches, Cmd.CommandExited 1) | T.null out -> Right "No matches."
       (Files, Cmd.CommandExited 0) | T.null out -> Right "No tracked files."
       (Changes, Cmd.CommandExited 0) | T.null out -> Right "No committed changes."
+      (GitHistory, Cmd.CommandExited 0) | T.null out -> Right "No matching history."
       (_, Cmd.CommandExited 0)
         | T.length out > Slots.pageBudget -> tooLarge "stdout" out
         | otherwise -> Right out

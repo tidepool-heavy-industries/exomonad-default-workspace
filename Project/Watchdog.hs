@@ -5,7 +5,7 @@
 -- | One afterTurn policy. Combine rules with (<>), keeping the most specific
 -- rules first. A local detector supplies the action before any question runs.
 module Project.Watchdog
-  ( Rules, exactRule, fuzzyRule, watchWith, Action (..), Sample (..), Signal (..)
+  ( Rules, exactRule, fuzzyRule, watchWith, watchResults, Action (..), Sample (..), Signal (..)
   , Timing (..), Evidence (..), codingRules, stayWithin, maskedExit, emptyPoll, openRequest, paging, guessing, blocked
   , delegation, names, plan, Plan (..), Judgment (..), Skip (..), Decision (..)
   , question, decide, guidance, delivery
@@ -18,6 +18,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Jev.Operators as J
 import qualified Jev.Recording as Recording
+import qualified Project.TurnContext as TC
 import Project.TurnContext (Round (..), Sample (..), Signal (..), Window (..), context, excerpt, safePath)
 import Tidepool.Aeson.Value (Value, object, (.=))
 import Tidepool.Actors.Exomonad (NotificationState (..), parentAgent, pollNotification, sendMessage)
@@ -237,7 +238,14 @@ decide answer = case J.judge J.careful answer of
 watchWith :: (Member Notifications effects, Member ActorContext effects,
               Member Jev effects, Member Journal effects, Member Reflect effects)
           => Rules -> CompletedTurn -> Eff effects ()
-watchWith rules@(Rules configured) turn = do
+watchWith = watchResults []
+
+-- Each detector sees the semantic value from a committed tool result.
+-- The usual exact/fuzzy policy owns admission, delivery and episode state.
+watchResults :: (Member Notifications effects, Member ActorContext effects,
+                 Member Jev effects, Member Journal effects, Member Reflect effects)
+             => [TC.Detector] -> Rules -> CompletedTurn -> Eff effects ()
+watchResults detectors rules@(Rules configured) turn = do
   next <- case turnDisposition turn of
     _ | not (valid rules) -> pure (Skip InvalidRules)
       | null configured -> pure (Skip NoCandidate)
@@ -245,7 +253,7 @@ watchWith rules@(Rules configured) turn = do
       pure (Act "open_request" (Advise ("Request " <> T.pack (show (requestIdNumber request))
             <> " is still open. Send a typed reply or report the blocker before finishing.")) Exact Nothing)
     Finishing -> pure (Skip FinishingTurn)
-    Continuing -> plan rules <$> context (eligible rules) turn
+    Continuing -> plan rules <$> context detectors (eligible rules) turn
   case next of
     Skip why -> skip why
     Act hook action judgment previous -> do

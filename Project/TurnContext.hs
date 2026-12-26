@@ -6,8 +6,8 @@
 -- | Admit locally before reflecting. Historical presentations omit semantic
 -- command facts, so follow their issued references back to the original items.
 module Project.TurnContext
-  ( Signal (..), Sample (..), Round (..), Window (..)
-  , Source (..), observe, window, context, excerpt, readTarget, safePath
+  ( Detector, Signal (..), Sample (..), Round (..), Window (..)
+  , Source (..), observe, observeFrom, window, history, context, excerpt, readTarget, safePath
   ) where
 
 import Control.Monad (guard)
@@ -30,7 +30,11 @@ import Tidepool.Effects.Core
   ( ConversationRole (..), ConversationTurn (..), ConversationTurnState (..)
   , Reflect, ResultReference (..), TurnItem (..), inspectResult, reflect )
 
-data Signal = Inspecting | Reading | FailedIn (Maybe Text) | Polling Text | Chained | Changed [Text]
+-- Only enrolled tools contribute typed findings. Match the retained semantic
+-- result, even if the visible presentation was replaced by a later page.
+type Detector = (Text, Value -> Maybe Text)
+
+data Signal = Authored Text | Inspecting | Reading | FailedIn (Maybe Text) | Polling Text | Chained | Changed [Text]
   deriving (Eq, Show)
 data Sample = Sample
   { source :: ResultReference, signal :: Signal
@@ -151,26 +155,33 @@ inspectionOnly :: [TurnItem] -> Bool
 inspectionOnly items = not (null tools) && all inspecting tools
   where
     tools = [name | TurnToolCall _ name _ <- items]
-    inspecting name = elem name ["xref","find_files","search_text","git_diff","browse","recall_page"]
+    inspecting name = elem name ["commit_hunk","line_history","blame","git_log","xref","find_files","search_text","git_diff","browse","recall_page"]
 
 -- Count rounds, not parallel calls. Mixed outcomes cannot establish a
 -- single episode. Using a slot ends a survey but cannot clear a failed job.
 observe :: Monad m => Source m -> Text -> [TurnItem] -> m Round
-observe = observeFrom Nothing
+observe = observeFrom [] Nothing
 
-observeFrom :: Monad m => Maybe Sample -> Source m -> Text -> [TurnItem] -> m Round
-observeFrom current mode key items = select <$> mapM readCall calls
+observeFrom :: Monad m => [Detector] -> Maybe Sample -> Source m -> Text -> [TurnItem] -> m Round
+observeFrom detectors current mode key items = select <$> mapM readCall calls
   where
     usedSlot = or [name == "browse" || name == "recall_page" | TurnToolCall _ name _ <- items]
     focused = or [True | TurnToolCall _ "bash" args <- items
                        , Just Command.Execute {Command.focus = Just _} <- [decode args]]
     calls = [(k, args, parse) | TurnToolCall k name args <- items, Just parse <- [parser name]]
+    parser name | Just classify <- lookup name detectors = Just $ \ref _ item -> do
+      Object fields <- pure item
+      result <- Map.lookup "value" fields
+      pure $ case classify result of
+        Nothing -> Break
+        Just key -> Hit (Sample ref (Authored key) name "" "" Nothing)
     parser "bash" = Just (\ref args -> command ref args prose)
     parser "write_stdin" = Just poll
     parser "edit" = Just change
     parser "write" = Just change
     parser _ | exploring = Just (\ref _ _ -> Just (Hit (Sample ref Inspecting "" "" "" Nothing)))
     parser _ = Nothing
+    authored = case signal <$> current of { Just (Authored _) -> True; _ -> False }
     exploring = inspectionOnly items && maybe True ((== Inspecting) . signal) current
     prose = T.intercalate "\n" [s | TurnMessage RoleAssistant s <- items]
     readCall (k, args, parse) = case ([() | TurnToolCall c _ _ <- items, k == c],
@@ -188,7 +199,7 @@ observeFrom current mode key items = select <$> mapM readCall calls
           Historical fetch
             -- Slot replacement can remove the projected resultRef. Look up the
             -- reflected call on this actor and require the exact issued receipt.
-            | exploring, Just sample <- current ->
+            | exploring || authored, Just sample <- current ->
                 retained fetch ((source sample) { resultRequest = key, resultCall = k })
             | Just (Object envelope) <- decode out
             , Just v <- Map.lookup "resultRef" envelope
@@ -219,7 +230,11 @@ depth = 12
 
 window :: forall m. Monad m => (ResultReference -> m (Maybe Value)) -> Sample
        -> [ConversationTurn] -> m Window
-window fetch current turns = case break ((== resultRequest (source current)) . turnIdentity) turns of
+window = history []
+
+history :: forall m. Monad m => [Detector] -> (ResultReference -> m (Maybe Value)) -> Sample
+        -> [ConversationTurn] -> m Window
+history detectors fetch current turns = case break ((== resultRequest (source current)) . turnIdentity) turns of
   (_, []) -> pure (Window [Unknown])
   (past, _:_) -> do
     earlier <- readPrior 3 (filter (not . mailbox) (reverse past))
@@ -233,20 +248,20 @@ window fetch current turns = case break ((== resultRequest (source current)) . t
     readPrior _ [] = pure [Unknown | length turns >= depth]
     readPrior n (t:ts) = case turnState t of
       TurnCompleted _ -> do
-        prior <- observeFrom (Just current) (Historical fetch) (turnIdentity t) (turnItems t)
+        prior <- observeFrom detectors (Just current) (Historical fetch) (turnIdentity t) (turnItems t)
         case prior of
           Hit s | signal s == signal current -> (prior :) <$> readPrior (n-1) ts
           _ -> pure [prior]
       _ -> pure [Unknown]
 
-context :: Member Reflect effects => (Sample -> Bool) -> CompletedTurn -> Eff effects Window
-context eligible turn = do
-  current <- observe Current (completedTurnId turn) (completedItems turn)
+context :: Member Reflect effects => [Detector] -> (Sample -> Bool) -> CompletedTurn -> Eff effects Window
+context detectors eligible turn = do
+  current <- observeFrom detectors Nothing Current (completedTurnId turn) (completedItems turn)
   case current of
     Hit sample | eligible sample -> do
-      history <- reflect depth
-      case history of
+      past <- reflect depth
+      case past of
         Left _ -> pure (Window [Unknown])
-        Right turns -> window (fmap (either (const Nothing) Just) . inspectResult) sample turns
+        Right turns -> history detectors (fmap (either (const Nothing) Just) . inspectResult) sample turns
     Hit _ -> pure (Window [Break])
     _ -> pure (Window [current])
