@@ -1,1035 +1,292 @@
-{-# LANGUAGE DataKinds #-}
-{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
-{-# LANGUAGE GADTs #-}
-{-# LANGUAGE MonoLocalBinds #-}
-{-# LANGUAGE OverloadedLabels #-}
-{-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE TypeApplications #-}
-{-# LANGUAGE TypeFamilies #-}
-{-# LANGUAGE TypeOperators #-}
 
--- Reading a failed build without spending an agent turn on it.
---
--- `investigate` takes the literal output of a failed check and returns what a
--- repair needs to know: which locations must be edited, which must be left
--- alone, which related tests exist and whether they assert the requirement,
--- and whether the work reaches outside the paths this worker owns. It gathers
--- its own evidence -- it searches the tree for the symbol the compiler named
--- and reads source at the candidate revision -- so nothing upstream has to
--- narrate a sequence of reads.
---
--- It diagnoses; it does not act. An edit outside the owned paths comes back as
--- an `OwnershipRequest` for the parent to authorise or reassign, never as a
--- decision to go ahead. Authority stays with whoever holds the contract.
---
--- Code does everything code can do. Splitting the output into diagnostics,
--- grouping them by shared cause, deduplicating locations, reading blobs and
--- matching owned-path prefixes are all mechanical and are never asked about.
--- The model answers only what the text cannot be read for: whether a location
--- must change, whether it declares the symbol or consumes it, whether it is a
--- test, and whether a test actually asserts the requirement.
---
--- Three requests, and the third depends on the second's answers: the test
--- bodies it reads are chosen by which locations came back as tests. A failure
--- that turns up no tests makes two requests.
+-- | Inspect a retained failure on explicit request. The actor decides which
+-- findings matter, what the tests prove and whether a repair needs more scope.
 module Project.Investigate
-  ( -- What comes back
-    Investigation (..)
-  , Location (..)
-  , LocationWhy (..)
-  , Judgment (..)
-  , GroupVerdict (..)
-  , OwnershipRequest (..)
-  , Coverage (..)
-  , SearchPlan (..)
-  , Strategy (..)
-  , InvestigationPolicy (..)
-  , defaultInvestigationPolicy
-    -- The one call
-  , investigate
-  , renderInvestigation
-    -- The mechanical half, pure and testable on its own
-  , Diagnostic (..)
-  , DiagnosticGroup (..)
-  , splitDiagnostics
-  , groupDiagnostics
-  , diagnosticSites
-  , enclosingBlock
-  , enclosingName
-  , excerptAround
-  , locationOf
-  , pathOf
-  , lineOf
+  ( investigate
+  , Scope (..), scopeOf
+  , Diagnostic (..), DiagnosticGroup (..), splitDiagnostics, groupDiagnostics, diagnosticSites
   ) where
 
+import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
-import qualified Data.Text as Text
-
-import qualified Jev.Operators as J
-import Jev.Operators (Packet ((:=), (:&)))
+import qualified Data.Text as T
+import Exomonad.Contrib.RetainedEvidence
+import qualified Project.Reflex as Reflex
+import Tidepool.Agent.Watch (Watches)
 import qualified Tidepool.Command as Cmd
-import Tidepool.Actors.Exomonad (Eff, Member, Watches)
-import Tidepool.Aeson.Value (object, (.=))
-import Tidepool.Effects.Core (Commands, Jev)
+import Tidepool.Command.Types (Job (..))
+import Tidepool.Effects.Core (Commands)
 
--- ---------------------------------------------------------------------------
--- The editable policy. Floors first, then the budget that bounds one pass.
--- ---------------------------------------------------------------------------
+-- These are lexical comparisons against caller-supplied, repository-relative
+-- paths. They grant no access. Only a trailing slash designates a directory.
+data Scope = InScope | OutsideScope | Unassessed deriving (Eq, Show)
 
-data InvestigationPolicy = InvestigationPolicy
-  { mustChangeFloor :: Double
-    -- ^ at or above this, a location is an obligation
-  , mustChangeUnclear :: Double
-    -- ^ between this and `mustChangeFloor` the answer is undecided and is
-    --   reported as such rather than rounded away by the floor
-  , declaresFloor :: Double
-    -- ^ at or above this, a location defines the symbol and is left alone
-  , testFloor :: Double
-    -- ^ at or above this, a location is test code
-  , assertsFloor :: Double
-    -- ^ at or above this, a related test actually asserts the requirement
-  , groundedFloor :: Double
-    -- ^ the canary: below this the excerpts are not what we think they are
-  , locationBudget :: Int
-    -- ^ locations examined in one pass; the rest are reported unexamined
-  , testBodyBudget :: Int
-    -- ^ test bodies read in the second step
-  , excerptRadius :: Int
-    -- ^ lines of context around a location
-  , commonNameHits :: Int
-    -- ^ above this many search hits the term is treated as ambiguous and the
-    --   occurrences are sifted before any of them become locations
-  , sameMeaningFloor :: Double
-    -- ^ at or above this, an occurrence of an ambiguous term is the same thing
-  , strategyPolicy :: J.Policy J.Strict
-    -- ^ how sure the repair strategy has to be before the report commits to it.
-    --   A repair gets acted on, so this is `J.strict`, not a bare floor.
-  }
+scopeOf :: [Text] -> Text -> Scope
+scopeOf owned path
+  | null owned || not (safe path) = Unassessed
+  | any covers owned = InScope
+  | all (safe . base) owned = OutsideScope
+  | otherwise = Unassessed
+  where
+    base name = maybe name id (T.stripSuffix "/" name)
+    covers name = safe (base name) &&
+      (if "/" `T.isSuffixOf` name then name `T.isPrefixOf` path else name == path)
+    safe name = all valid (T.splitOn "/" name)
+    valid part = part `notElem` ["", ".", ".."] && not (T.any (`elem` ['\0', '\n', '\r']) part)
 
-instance Show InvestigationPolicy where
-  show policy = "InvestigationPolicy mustChangeFloor=" ++ show (mustChangeFloor policy)
-    ++ " locationBudget=" ++ show (locationBudget policy)
-
-defaultInvestigationPolicy :: InvestigationPolicy
-defaultInvestigationPolicy = InvestigationPolicy
-  { mustChangeFloor = 0.6
-  , mustChangeUnclear = 0.35
-  , declaresFloor = 0.6
-  , testFloor = 0.6
-  , assertsFloor = 0.6
-  , groundedFloor = 0.5
-  , locationBudget = 40
-  , testBodyBudget = 8
-  , excerptRadius = 4
-  , commonNameHits = 25
-  , sameMeaningFloor = 0.6
-  , strategyPolicy = J.strict
-  }
-
--- ---------------------------------------------------------------------------
--- The mechanical half: pure, no model, no effects
--- ---------------------------------------------------------------------------
-
--- One compiler diagnostic, verbatim, with the locations it names. `diagSites`
--- pairs each `--> path:line:col` with the label of the nearest `note:` or
--- `help:` line above it; the first, unlabelled one is the primary site.
 data Diagnostic = Diagnostic
   { diagHeadline :: Text
   , diagCode :: Text
   , diagSites :: [(Text, Text)]
-  , diagText :: Text
   } deriving (Show, Eq)
 
--- Diagnostics that share a headline and an identical set of secondary
--- locations are one cause. That is a string comparison, so the grouping does
--- not depend on the order the compiler emitted them.
 data DiagnosticGroup = DiagnosticGroup
-  { groupId :: Text
-  , groupHeadline :: Text
+  { groupHeadline :: Text
   , groupCode :: Text
-  , groupShared :: [Text]
+  , groupShared :: [(Text, Text)]
   , groupPrimaries :: [Text]
-  , groupRepresentative :: Text
   , groupSize :: Int
   } deriving (Show, Eq)
 
--- Lines that are progress or environment noise rather than a diagnostic.
-noiseHeadline :: Text -> Bool
-noiseHeadline line = any (`Text.isPrefixOf` line)
-  [ "warning: ignoring"
-  , "warning: build failed"
-  , "warning: unused manifest key"
-  ]
+positive :: Text -> Bool
+positive t = not (T.null t) && T.any (/= '0') t && T.all (\c -> c >= '0' && c <= '9') t
 
--- The compiler's closing tally. It repeats once per target, so it is a summary
--- of the diagnostics above rather than another obligation.
-summaryHeadline :: Text -> Bool
-summaryHeadline line = "error: could not compile" `Text.isPrefixOf` line
+-- Keep line and column verbatim. Guessing a path from malformed coordinates
+-- could attach a scope label to an unrelated file.
+location :: Text -> Maybe (Text, Text)
+location raw = case T.splitOn ":" raw of
+  file : line : column : rest
+    | not (T.null file), positive line, positive column ->
+        Just (T.intercalate ":" [file,line,column], T.strip (T.intercalate ":" rest))
+  _ -> Nothing
 
-startsDiagnostic :: Text -> Bool
-startsDiagnostic line =
-  ("error" `Text.isPrefixOf` line || "warning" `Text.isPrefixOf` line)
-    && not (noiseHeadline line)
-    && not (summaryHeadline line)
+ghcLocation :: Text -> Maybe Text
+ghcLocation line = do
+  (at, message) <- location line
+  if "error:" `T.isPrefixOf` message || "warning:" `T.isPrefixOf` message
+    then Just at else Nothing
 
--- `path:line:col` after a `-->` marker, or Nothing on any other line.
-arrowLocation :: Text -> Maybe Text
-arrowLocation line
-  | "-->" `Text.isInfixOf` line = Just (Text.strip (Text.drop 3 (snd (Text.breakOn "-->" line))))
-  | otherwise = Nothing
-
-secondaryLabel :: Text -> Maybe Text
-secondaryLabel line
-  | "note:" `Text.isPrefixOf` stripped = Just stripped
-  | "help:" `Text.isPrefixOf` stripped = Just stripped
-  | otherwise = Nothing
-  where stripped = Text.strip line
-
--- Each location in one diagnostic, tagged with the label that introduced it.
 diagnosticSites :: [Text] -> [(Text, Text)]
 diagnosticSites = go "primary"
   where
     go _ [] = []
-    go label (line : rest) = case arrowLocation line of
-      Just at -> (label, at) : go label rest
-      Nothing -> go (maybe label id (secondaryLabel line)) rest
+    go label (line : rest)
+      | Just at <- ghcLocation line = ("primary", at) : go label rest
+      | Just raw <- T.stripPrefix "-->" trimmed
+      , Just (at, "") <- location (T.strip raw) = (label, at) : go label rest
+      | Just raw <- T.stripPrefix ":::" trimmed
+      , Just (at, "") <- location (T.strip raw) = ("related", at) : go label rest
+      | any (`T.isPrefixOf` trimmed) ["note:", "help:"] = go trimmed rest
+      | otherwise = go label rest
+      where trimmed = T.strip line
 
-errorCode :: Text -> Text
-errorCode headline
-  | "[" `Text.isInfixOf` headline = Text.takeWhile (/= ']') (Text.drop 1 (snd (Text.breakOn "[" headline)))
-  | otherwise = ""
+startsDiagnostic :: Text -> Bool
+startsDiagnostic line =
+  (any (`T.isPrefixOf` line) ["error:", "error[", "warning:", "warning["]
+    && not (any (`T.isPrefixOf` line)
+        ["error: could not compile", "warning: ignoring", "warning: build failed", "warning: unused manifest key"]))
+  || ghcLocation line /= Nothing
 
 splitDiagnostics :: Text -> [Diagnostic]
-splitDiagnostics = chunk . Text.lines
+splitDiagnostics = chunk . T.lines
   where
     chunk [] = []
     chunk (line : rest)
       | startsDiagnostic line =
           let (body, after) = break startsDiagnostic rest
-              block = line : body
-          in Diagnostic
-               { diagHeadline = line
-               , diagCode = errorCode line
-               , diagSites = diagnosticSites block
-               , diagText = Text.unlines block
-               } : chunk after
+              code = T.takeWhile (/= ']') (T.drop 1 (snd (T.breakOn "[" line)))
+          in Diagnostic line code (diagnosticSites (line : body)) : chunk after
       | otherwise = chunk rest
 
-primarySites :: Diagnostic -> [Text]
-primarySites d = [ at | (label, at) <- diagSites d, label == "primary" ]
-
-secondarySites :: Diagnostic -> [Text]
-secondarySites d = [ label <> " @ " <> at | (label, at) <- diagSites d, label /= "primary" ]
-
+-- Keep repeated primary occurrences and the exact labels on shared sites.
 groupDiagnostics :: [Diagnostic] -> [DiagnosticGroup]
-groupDiagnostics diagnostics = numbered (foldl add [] diagnostics)
+groupDiagnostics = foldr add []
   where
-    key d = (diagHeadline d, secondarySites d)
-    add acc d
-      | any (\(m, _) -> key m == key d) acc =
-          [ if key m == key d then (m, ms ++ [d]) else (m, ms) | (m, ms) <- acc ]
-      | otherwise = acc ++ [(d, [d])]
-    numbered groups =
-      [ DiagnosticGroup
-          { groupId = "G" <> Text.pack (show n)
-          , groupHeadline = diagHeadline representative
-          , groupCode = diagCode representative
-          , groupShared = secondarySites representative
-          , groupPrimaries = concatMap primarySites members
-          , groupRepresentative = diagText representative
-          , groupSize = length members
-          }
-      | (n, (representative, members)) <- zip [(1 :: Int) ..] groups
-      ]
+    add d groups =
+      let shared = filter ((/= "primary") . fst) (diagSites d)
+          sites = [at | ("primary", at) <- diagSites d]
+          same g = groupHeadline g == diagHeadline d && groupShared g == shared
+      in case break same groups of
+          (_, []) -> DiagnosticGroup (diagHeadline d) (diagCode d) shared sites 1 : groups
+          (before, g : after) ->
+            g {groupPrimaries = sites ++ groupPrimaries g, groupSize = groupSize g + 1}
+              : (before ++ after)
 
--- `path:line:col` reduced to the `path:line` this module addresses locations
--- by, so the same line reported at two columns is one location.
-locationOf :: Text -> Text
-locationOf raw = pathOf raw <> ":" <> Text.pack (show (lineOf raw))
+-- Each stream gets one full command page. Keep the notebook preview small
+-- even when a single line or a repeated error dominates a build log.
+pageBudget :: Int
+pageBudget = 65536
 
-pathOf :: Text -> Text
-pathOf = Text.takeWhile (/= ':')
+clip :: Int -> Text -> Text
+clip n text
+  | T.length text <= n = text
+  | otherwise = T.take n text <> "…"
 
-lineOf :: Text -> Int
-lineOf raw = case Text.splitOn ":" raw of
-  (_ : rest : _) -> digits rest
-  _ -> 0
-  where
-    digits = Text.foldl (\acc c -> acc * 10 + (fromEnum c - 48)) 0 . Text.filter isDigit
-    isDigit c = c >= '0' && c <= '9'
+shown :: Show a => a -> Text
+shown = T.pack . show
 
--- Numbered source around a line, so an answer that mentions a line number can
--- be checked against the same numbering the compiler used.
-excerptAround :: Int -> Int -> Text -> Text
-excerptAround radius at body =
-  Text.unlines
-    [ Text.pack (show (n + low + 1)) <> ": " <> line
-    | (n, line) <- zip [(0 :: Int) ..] (take (2 * radius + 1) (drop low (Text.lines body)))
-    ]
-  where low = max 0 (at - radius - 1)
+bounded :: Int -> Text -> [a] -> (a -> Text) -> [Text]
+bounded n unit rows render = map render (take n rows)
+  ++ [shown remaining <> " more " <> unit <> " omitted" | remaining > 0]
+  where remaining = length (drop n rows)
 
--- The definition enclosing a line: scan back to a `fn` header and forward to
--- the brace that closes it. Mechanical, and enough to show a whole test.
-enclosingBlock :: Int -> Text -> Text
-enclosingBlock at body =
-  let ls = Text.lines body
-      before = take (max 0 (at - 1)) ls
-      -- index of the last `fn` header at or above the line, or 0 if there is none
-      start = max 0 (length before - length (dropWhile (not . isHeader) (reverse before)))
-      fromStart = drop start ls
-      taken = balance 0 False fromStart
-  in Text.unlines
-       [ Text.pack (show (n + start + 1)) <> ": " <> line
-       | (n, line) <- zip [(0 :: Int) ..] taken
-       ]
-  where
-    isHeader line =
-      let s = Text.strip line
-      in ("fn " `Text.isPrefixOf` s)
-           || ("pub fn " `Text.isPrefixOf` s)
-           || ("async fn " `Text.isPrefixOf` s)
-    balance _ _ [] = []
-    balance depth seen (line : rest) =
-      let opens = Text.count "{" line
-          closes = Text.count "}" line
-          depth' = depth + opens - closes
-          seen' = seen || opens > 0
-      in if seen' && depth' <= 0 then [line] else line : balance depth' seen' rest
-
--- The name of the definition enclosing a line, taken from its `fn` header.
--- Mechanical, and the anchor to search for when a diagnostic names no symbol
--- of its own, as a lint typically does not.
-enclosingName :: Int -> Text -> Text
-enclosingName at body =
-  case [ name | line <- reverse (take (max 0 at) (Text.lines body)), Just name <- [headerName line] ] of
-    (name : _) -> name
-    [] -> ""
-  where
-    headerName line =
-      let s = Text.strip line
-          afterFn = [ rest | prefix <- ["fn ", "pub fn ", "async fn "]
-                           , Just rest <- [Text.stripPrefix prefix s] ]
-      in case afterFn of
-           (rest : _) -> Just (Text.takeWhile (\c -> c /= '(' && c /= '<' && c /= ' ') rest)
-           [] -> Nothing
-
--- How the tree was searched, so a reader can judge whether the search was
--- specific enough and a caller can see when there was nothing to search for.
-data SearchPlan
-  = SearchQualified Text
-    -- ^ the fully qualified name from the diagnostic; the most specific term
-  | SearchLeaf Text
-    -- ^ the last segment, used when the qualified form appears nowhere
-  | SearchEnclosing Text
-    -- ^ no symbol in the headline; the definition enclosing the primary site
-  | SearchNothing
-    -- ^ nothing specific enough to search for
-  deriving (Show, Eq)
-
-searchTerm :: SearchPlan -> Text
-searchTerm (SearchQualified t) = t
-searchTerm (SearchLeaf t) = t
-searchTerm (SearchEnclosing t) = t
-searchTerm SearchNothing = ""
-
-describePlan :: SearchPlan -> Text
-describePlan (SearchQualified t) = "the qualified name " <> t
-describePlan (SearchLeaf t) = "the name " <> t <> ", because the qualified form appears nowhere"
-describePlan (SearchEnclosing t) = "the enclosing definition " <> t <> ", because the diagnostic names no symbol"
-describePlan SearchNothing = "nothing; the diagnostic named no symbol and no enclosing definition was found"
-
-nubText :: [Text] -> [Text]
-nubText = foldl (\acc x -> if x `elem` acc then acc else acc ++ [x]) []
-
--- ---------------------------------------------------------------------------
--- What comes back
--- ---------------------------------------------------------------------------
-
--- Why a location is in the set. Every location carries this, so a reader can
--- tell a place the compiler named from a place this module went looking for.
-data LocationWhy
-  = PointedAtByCompiler Text
-    -- ^ a `note: ... defined here` target; the text is the note
-  | ReportedByCompiler Text
-    -- ^ a primary site of the named diagnostic group
-  | FoundBySearch Text
-    -- ^ turned up by searching the tree for the given term
-  deriving (Show, Eq)
-
-data Location = Location
-  { locId :: Text
-  , locAt :: Text
-  , locWhy :: LocationWhy
-  , locExcerpt :: Text
-  } deriving (Show, Eq)
-
--- The raw answers for one location, kept whole. Routed categories below are
--- derived from these and never replace them: a caller that disagrees with a
--- floor can re-derive from the numbers.
-data Judgment = Judgment
-  { mustChange :: Double
-  , alreadyHandles :: Double
-  , isTest :: Double
-  , declaresSymbol :: Double
-  , assertsRequirement :: Maybe Double
-    -- ^ Nothing unless the second step read this location's enclosing block
-  } deriving (Show, Eq)
-
--- The raw answers for one diagnostic group.
-data GroupVerdict = GroupVerdict
-  { verdictGroup :: DiagnosticGroup
-  , sharedIsCorrect :: Double
-  , eachSiteSeparate :: Double
-  , anySiteOutsideOwned :: Double
-  , helpTextIsPlaceholder :: Double
-  } deriving (Show, Eq)
-
--- Two whole repairs compete for a failure like a changed signature: catch the
--- callers up, or put the signature back. They are not independent per-location
--- judgments, and asking each location in isolation produces answers near a half
--- that a reader who knows the domain correctly distrusts. Fix the strategy
--- first; the obligations then follow mechanically from the diagnostics.
-data Strategy
-  = CallersCatchUp
-    -- ^ the change at the pointed-at definition is intended, so every site the
-    --   compiler reported has to catch up with it
-  | RestoreDefinition Text
-    -- ^ the change at the named definition was not intended, so it goes back
-    --   and the reported sites are already correct
-  | StrategyUnclear Text
-    -- ^ nothing available says which repair was meant; both are set out and
-    --   neither is presented as the answer
-  deriving (Show, Eq)
-
--- A diagnosis, not a decision. The parent authorises the expansion, assigns
--- the work elsewhere, or revises the contract.
-data OwnershipRequest = OwnershipRequest
-  { requestPaths :: [Text]
-  , requestSites :: [(Text, Text)]
-  , requestReason :: Text
-  } deriving (Show, Eq)
-
--- What a budget stopped us from looking at. A truncated pass says so; it never
--- presents partial inspection as a complete answer.
-data Coverage = Coverage
-  { candidatesFound :: Int
-  , candidatesExamined :: Int
-  , unexamined :: [Text]
-  , testBodiesRead :: Int
-  , testBodiesSkipped :: [Text]
-  , notes :: [Text]
-  } deriving (Show, Eq)
-
-data Investigation = Investigation
-  { invCommand :: Text
-  , invExit :: Int
-  , invSymbol :: Text
-  , invSearchPlan :: SearchPlan
-  , invVerdicts :: [GroupVerdict]
-  , invJudgments :: [(Location, Judgment)]
-  , invStrategy :: Strategy
-  , invStrategyExplained :: Text
-  , invAlternative :: [Location]
-    -- ^ what would have to change under the repair that was not chosen; empty
-    --   unless the strategy is unclear
-  , invMustEdit :: [Location]
-  , invUndecided :: [(Location, Double)]
-  , invOmitted :: [Location]
-    -- ^ examined, matched no category. Listed by address, because a count tells
-    --   a reader something is missing and gives them no way to get it.
-  , invLeaveAlone :: [Location]
-  , invRelatedTestLocations :: [Location]
-  , invAssertingTests :: [Location]
-  , invOwnershipRequest :: Maybe OwnershipRequest
-  , invIgnoreCompilerSuggestion :: Bool
-  , invCoverage :: Coverage
-  } deriving (Show)
-
--- ---------------------------------------------------------------------------
--- The one call
--- ---------------------------------------------------------------------------
-
--- Run a command in the repository and hand back its stdout, quietly: this is
--- evidence gathering, not work the operator needs to watch scroll past.
--- git grep exit 1 means no matches; complete stdout stays useful at any exit.
-readCommand :: (Member Commands effs, Member Watches effs) => Text -> [Text] -> Eff effs Text
-readCommand directory args = do
-  result <- Cmd.quiet (Cmd.run (Cmd.inDirectory directory (Cmd.argv args)))
-  captured <- Cmd.readCommand (Cmd.job result)
-  case captured of
-    Left issue -> error ("Investigation command capture unavailable: " <> show issue)
-    Right retained -> case Cmd.capturedStdout retained of
-      Cmd.CaptureComplete text -> pure text
-      Cmd.CapturePartial page _ -> error
-        ("Investigation command stdout is incomplete for " <> show (Cmd.job result)
-          <> ": " <> show page)
-      Cmd.CaptureRefused issue _ -> error
-        ("Investigation command stdout was refused for " <> show (Cmd.job result)
-          <> ": " <> show issue)
-
--- Qualified suffixes of a name, most specific first:
--- `app::ActivePanel::Tags`, `ActivePanel::Tags`, `Tags`. A use site rarely
--- writes the whole path, so the most specific form that appears anywhere is
--- both correct and the least ambiguous thing to search for.
-qualifiedSuffixes :: Text -> [Text]
-qualifiedSuffixes symbol =
-  [ Text.intercalate "::" (drop n parts) | n <- [0 .. max 0 (length parts - 1)] ]
-  where parts = Text.splitOn "::" symbol
-
--- Decide what to search the tree for, and search it. Everything here is
--- mechanical: prefer the most specific qualification that occurs at all, and
--- fall back to the definition enclosing the primary site when the diagnostic
--- names no symbol, as a lint does not.
-planSearch
-  :: (Member Commands effs, Member Watches effs)
-  => InvestigationPolicy -> Text -> Text -> Text -> [Text] -> Eff effs (SearchPlan, [Text], [Text])
-planSearch policy directory oid symbol anchors = do
-  let grep term = readCommand directory ["git", "grep", "-n", term, oid, "--", "src"]
-      suffixes = if Text.null symbol then [] else qualifiedSuffixes symbol
-  tried <- traverse (\term -> fmap ((,) term) (grep term)) suffixes
-  let found = [ (term, Text.lines out) | (term, out) <- tried, not (Text.null (Text.strip out)) ]
-      leafTerm = case reverse suffixes of { (leaf : _) -> leaf ; [] -> "" }
-  case found of
-    ((term, hits) : _) ->
-      let plan = if term == leafTerm then SearchLeaf term else SearchQualified term
-          leafHits = case [ h | (t, h) <- found, t == leafTerm ] of { (h : _) -> h ; [] -> [] }
-          wider =
-            [ "a broader search for " <> leafTerm <> " matches "
-                <> Text.pack (show (length leafHits)) <> " lines; only the "
-                <> Text.pack (show (length hits)) <> " matching " <> term <> " were examined"
-            | term /= leafTerm, length leafHits > length hits
-            ]
-          (kept, dropped) = splitAt (commonNameHits policy) hits
-          tooMany =
-            [ Text.pack (show (length dropped)) <> " further occurrences of " <> term
-                <> " were not examined; the name is too common to follow every one"
-            | not (null dropped)
-            ]
-      in pure (plan, kept, wider ++ tooMany)
-    [] -> do
-      -- Anchors are tried in order. The definition a `note: ... defined here`
-      -- points at names the thing that changed; the call site that tripped over
-      -- it only names whatever function encloses it, which is usually too
-      -- common to be worth searching for.
-      named <- traverse
-        (\anchor -> do
-            body <- readCommand directory ["git", "show", oid <> ":" <> pathOf anchor]
-            pure (enclosingName (lineOf anchor) body))
-        (filter (not . Text.null) anchors)
-      let enclosing = case filter (not . Text.null) named of
-            (name : _) -> name
-            [] -> ""
-      if Text.null enclosing
-        then pure (SearchNothing, [], [])
-        else do
-          out <- grep enclosing
-          let hits = Text.lines out
-              (kept, dropped) = splitAt (commonNameHits policy) hits
-          pure
-            ( SearchEnclosing enclosing
-            , kept
-            , [ Text.pack (show (length dropped)) <> " further occurrences of " <> enclosing
-                  <> " were not examined"
-              | not (null dropped)
-              ]
-            )
-
-backtickedName :: Text -> Text
-backtickedName headline = case Text.splitOn "`" headline of
-  (_ : name : _) -> name
+-- An input cut by the read budget may end in a partial line. A page with
+-- retention gaps or replacement characters is never parsed as source evidence.
+streamText :: StreamEvidence -> Text
+streamText stream = case streamStop stream of
+  StreamComplete -> body
+  StreamBudgetReached -> fst (T.breakOnEnd "\n" body)
   _ -> ""
+  where body = T.concat (map Cmd.pageText (streamPages stream))
 
--- | Read a failed check and prepare the next steps.
---
--- @directory@ is the repository to run git in, @oid@ the revision the check
--- ran on, @owned@ the path prefixes this worker may edit, @requirements@ the
--- contract clauses a related test would have to assert, and @output@ the
--- literal check output.
-investigate
-  :: (Member Jev effs, Member Commands effs, Member Watches effs)
-  => InvestigationPolicy
-  -> Text
-  -> Text
-  -> [Text]
-  -> [Text]
-  -> [Text]
-  -> Text
-  -> Int
-  -> Text
-  -> Eff effs Investigation
-investigate policy directory oid owned requirements intent command exit output = do
-  let groups = groupDiagnostics (splitDiagnostics output)
-      symbol = case groups of
-        (g : _) -> backtickedName (groupHeadline g)
-        [] -> ""
-      primary = case [ at | g <- groups, at <- groupPrimaries g ] of
-        (at : _) -> locationOf at
-        [] -> ""
-
-  (verdicts, strategy, strategyWhy) <- askGroups policy owned intent command exit groups
-
-  let pointedAt =
-        [ (note, locationOf (Text.strip (Text.drop 3 (snd (Text.breakOn " @ " shared)))))
-        | g <- groups
-        , shared <- groupShared g
-        , let note = Text.strip (fst (Text.breakOn " @ " shared))
-        ]
-
-  -- Evidence the compiler did not report: places that name the same thing and
-  -- compile, which is where a producer or a test lives.
-  (plan, sweepHits, searchNotes) <- planSearch policy directory oid symbol
-    (map snd pointedAt ++ [primary])
-
-  let term = searchTerm plan
-      reportedLocs = nubText [ locationOf at | g <- groups, at <- groupPrimaries g ]
-      searched =
-        [ locationOf (Text.drop 1 (Text.dropWhile (/= ':') hit))
-        | hit <- sweepHits
-        ]
-      whyFor at
-        | at `elem` reportedLocs =
-            ReportedByCompiler (maybe "" groupId (firstGroupWith at groups))
-        | Just note <- lookup at [ (a, n) | (n, a) <- pointedAt ] = PointedAtByCompiler note
-        | otherwise = FoundBySearch term
-      candidates = nubText (map snd pointedAt ++ reportedLocs ++ searched)
-      (examined, remainder) = splitAt (locationBudget policy) candidates
-      files = nubText (map pathOf examined)
-
-  bodies <- traverse (\f -> fmap ((,) f) (readCommand directory ["git", "show", oid <> ":" <> f])) files
-
-  let bodyOf at = maybe "" id (lookup (pathOf at) bodies)
-      locations =
-        [ Location
-            { locId = "L" <> Text.pack (show n)
-            , locAt = at
-            , locWhy = whyFor at
-            , locExcerpt =
-                if Text.null (bodyOf at)
-                  then "<source unavailable at this revision>"
-                  else excerptAround (excerptRadius policy) (lineOf at) (bodyOf at)
-            }
-        | (n, at) <- zip [(1 :: Int) ..] examined
-        ]
-
-  (grounded, judgments) <- askLocations symbol owned command exit locations
-
-  let scored = zip locations judgments
-      testLocations =
-        [ loc | (loc, j) <- scored, isTest j >= testFloor policy ]
-      (readable, skipped) = splitAt (testBodyBudget policy) testLocations
-
-  -- The second step, and the one that makes this a loop rather than a
-  -- pipeline: which bodies to read is decided by the answers just received.
-  assertions <-
-    if null readable || null requirements
-      then pure []
-      else askAssertions requirements command
-             [ (loc, enclosingBlock (lineOf (locAt loc)) (bodyOf (locAt loc))) | loc <- readable ]
-
-  let withAssertion (loc, j) = case lookup (locId loc) assertions of
-        Just p -> (loc, j { assertsRequirement = Just p })
-        Nothing -> (loc, j)
-      final = map withAssertion scored
-      ownedBy at = any (`Text.isPrefixOf` at) owned
-      isReported loc = case locWhy loc of
-        ReportedByCompiler _ -> True
-        _ -> False
-      isDefinition loc = case locWhy loc of
-        PointedAtByCompiler _ -> True
-        _ -> False
-      -- Once the strategy is fixed the compiler has already named the
-      -- obligations, so nothing here is a judgment. Only locations the
-      -- compiler did not report still need one.
-      alsoRelevant =
-        [ loc | (loc, j) <- final, not (isReported loc), not (isDefinition loc)
-        , mustChange j >= mustChangeFloor policy ]
-      callersRepair = [ loc | (loc, _) <- final, isReported loc ] ++ alsoRelevant
-      definitionRepair = [ loc | (loc, _) <- final, isDefinition loc ]
-      (mustEdit, alternative) = case strategy of
-        CallersCatchUp -> (callersRepair, [])
-        RestoreDefinition _ -> (definitionRepair, [])
-        StrategyUnclear _ -> (definitionRepair, callersRepair)
-      undecided = case strategy of
-        StrategyUnclear _ -> []
-        _ ->
-          [ (loc, mustChange j)
-          | (loc, j) <- final
-          , not (isReported loc), not (isDefinition loc)
-          , mustChange j < mustChangeFloor policy
-          , mustChange j >= mustChangeUnclear policy
-          , declaresSymbol j < declaresFloor policy
-          ]
-      leaveAlone =
-        [ loc
-        | (loc, j) <- final
-        , mustChange j < mustChangeFloor policy
-        , declaresSymbol j >= declaresFloor policy
-        ]
-      relatedTests = [ loc | (loc, j) <- final, isTest j >= testFloor policy ]
-      asserting =
-        [ loc
-        | (loc, j) <- final
-        , Just p <- [assertsRequirement j]
-        , p >= assertsFloor policy
-        ]
-      routed = nubText
-        ( map locAt mustEdit ++ map locAt alternative
-            ++ map (locAt . fst) undecided
-            ++ map locAt leaveAlone ++ map locAt relatedTests )
-      omitted = [ loc | (loc, _) <- final, locAt loc `notElem` routed ]
-      strays = [ loc | loc <- mustEdit, not (ownedBy (locAt loc)) ]
-      ownership =
-        if null strays
-          then Nothing
-          else Just OwnershipRequest
-            { requestPaths = nubText (map (pathOf . locAt) strays)
-            , requestSites = [ (locAt loc, renderWhy (locWhy loc)) | loc <- strays ]
-            , requestReason =
-                "repairing " <> subject <> " requires edits in files outside the owned paths; "
-                  <> "another worker's assumptions may depend on them"
-            }
-      placeholder = any (\v -> helpTextIsPlaceholder v >= 0.9) verdicts
-      coverage = Coverage
-        { candidatesFound = length candidates
-        , candidatesExamined = length examined
-        , unexamined = remainder
-        , testBodiesRead = length readable
-        , testBodiesSkipped = map locAt skipped
-        , notes =
-            ("searched for " <> describePlan plan)
-              : [ "the excerpts did not read as source naming " <> term
-                | grounded < groundedFloor policy, not (Text.null term)
-                ]
-              ++ searchNotes
-              ++ [ "no contract requirements were supplied, so related tests were not checked for assertions"
-                 | null requirements && not (null testLocations)
-                 ]
-        }
-      -- What the repair is about, in one phrase, whether or not the diagnostic
-      -- named a symbol. A lint names none, and "repairing  requires" reads as a
-      -- defect in this report rather than in the code.
-      subject
-        | not (Text.null symbol) = symbol
-        | not (Text.null (searchTerm plan)) = searchTerm plan
-        | otherwise = "this failure"
-
-  pure Investigation
-    { invCommand = command
-    , invExit = exit
-    , invSymbol = symbol
-    , invSearchPlan = plan
-    , invVerdicts = verdicts
-    , invJudgments = final
-    , invStrategy = strategy
-    , invStrategyExplained = strategyWhy
-    , invAlternative = alternative
-    , invMustEdit = mustEdit
-    , invUndecided = undecided
-    , invOmitted = omitted
-    , invLeaveAlone = leaveAlone
-    , invRelatedTestLocations = relatedTests
-    , invAssertingTests = asserting
-    , invOwnershipRequest = ownership
-    , invIgnoreCompilerSuggestion = placeholder
-    , invCoverage = coverage
-    }
-
-firstGroupWith :: Text -> [DiagnosticGroup] -> Maybe DiagnosticGroup
-firstGroupWith at groups =
-  case [ g | g <- groups, at `elem` map locationOf (groupPrimaries g) ] of
-    (g : _) -> Just g
-    [] -> Nothing
-
-renderWhy :: LocationWhy -> Text
-renderWhy (PointedAtByCompiler note) = note
-renderWhy (ReportedByCompiler gid) = "reported by the compiler in " <> gid
-renderWhy (FoundBySearch term) = "found by searching the tree for " <> term
-
--- ---------------------------------------------------------------------------
--- The three requests
--- ---------------------------------------------------------------------------
-
-renderGroup :: DiagnosticGroup -> Text
-renderGroup g = Text.unlines
-  ( (groupId g <> "| " <> groupHeadline g)
-      : ("  sites: " <> Text.intercalate ", " (groupPrimaries g))
-      : [ "  shared: " <> s | s <- groupShared g ]
-      ++ [ "  one representative diagnostic, verbatim:" ]
-      ++ map ("  | " <>) (Text.lines (groupRepresentative g))
-  )
-
--- Every question names the fact that decides it. An earlier draft asked
--- "would a single edit resolve every site", which came back at 0.42 on a
--- fixture where the answer is plainly no; naming why the edits would be
--- separate moved the same judgment to 0.72.
-askGroups
-  :: Member Jev effs
-  => InvestigationPolicy -> [Text] -> [Text] -> Text -> Int -> [DiagnosticGroup]
-  -> Eff effs ([GroupVerdict], Strategy, Text)
-askGroups policy owned intent command exit groups
-  | null groups = pure ([], StrategyUnclear "the output carried no diagnostics", "")
-  | otherwise = do
-      let packet =
-            #legible := J.noul "Does `diagnostics` contain compiler diagnostics that name file locations?"
-              :& #each := J.each groupId
-                   (\g ->
-                        #shared_is_correct := J.noul (renderGroup g
-                          <> "\n\nIs the code at this group's shared location already correct, so that the repair must change the listed sites instead?")
-                     :& #each_site_separate := J.noul (renderGroup g
-                          <> "\n\nDoes each listed site need its own separate edit, because the sites are in different functions or files?")
-                     :& #outside_owned := J.noul (renderGroup g
-                          <> "\n\nIs at least one listed site in a file that does not start with any prefix in `owned_paths`?")
-                     :& #help_text_placeholder := J.noul (renderGroup g
-                          <> "\n\nDoes the compiler's own suggested fix in the verbatim diagnostic insert a placeholder such as `todo!()` or `unimplemented!()` rather than working code?"))
-                   groups
-              :& #strategy := J.choice
-                   "Which repair was meant? Read `intent` first; the diagnostics alone cannot settle this."
-                   ( J.alt #callers_catch_up
-                       "The code at the location the diagnostics point to as the definition was changed on purpose, and the sites the compiler reported are stale callers that have to catch up with it."
-                       ("callers_catch_up" :: Text)
-                     J..| J.alt #restore_the_definition
-                       "The change at that definition was not meant, and putting it back is the repair; the reported sites are already correct as written."
-                       "restore_the_definition"
-                     J..| J.alt #insufficient_evidence
-                       "Nothing in `intent` or the diagnostics says which of those two repairs was meant."
-                       "insufficient_evidence" )
-      answer <- J.ask
-        (J.rawState (object
-          [ "command" .= command
-          , "exit_status" .= exit
-          , "owned_paths" .= owned
-          , "intent" .= intent
-          , "diagnostics" .= Text.intercalate "\n" (map renderGroup groups)
-          ]))
-        packet
-      case answer of
-        Left failure ->
-          pure ( [ blankVerdict g | g <- groups ]
-               , StrategyUnclear ("the question could not be asked: " <> Text.pack (show failure))
-               , "" )
-        Right response ->
-          let answers = J.answers response
-              perGroup = [ (groupId g', per) | (g', per) <- answers.each ]
-              verdicts =
-                [ case lookup (groupId g) perGroup of
-                    Nothing -> blankVerdict g
-                    Just per -> GroupVerdict
-                      { verdictGroup = g
-                      , sharedIsCorrect = per.shared_is_correct.yes
-                      , eachSiteSeparate = per.each_site_separate.yes
-                      , anySiteOutsideOwned = per.outside_owned.yes
-                      , helpTextIsPlaceholder = per.help_text_placeholder.yes
-                      }
-                | g <- groups
-                ]
-              reasoning = J.explain (strategyPolicy policy) answers.strategy
-              -- A repair is acted on, so it is held to the strictest of the
-              -- three named policies rather than a bare probability.
-              chosen = case J.takenUnder (strategyPolicy policy) answers.strategy of
-                Left doubt -> StrategyUnclear (Text.pack (show doubt) <> "; " <> reasoning)
-                Right settled -> let key = J.settledValue settled in case key of
-                  "callers_catch_up" -> CallersCatchUp
-                  "restore_the_definition" ->
-                    RestoreDefinition (definitionNamedBy groups)
-                  _ -> StrategyUnclear reasoning
-          in pure (verdicts, chosen, reasoning)
-
--- The location the diagnostics point at as the definition, which is what a
--- restore would put back.
-definitionNamedBy :: [DiagnosticGroup] -> Text
-definitionNamedBy groups =
-  case [ locationOf (Text.strip (Text.drop 3 (snd (Text.breakOn " @ " shared))))
-       | g <- groups, shared <- groupShared g
-       ] of
-    (at : _) -> at
-    [] -> "the definition"
-
-blankVerdict :: DiagnosticGroup -> GroupVerdict
-blankVerdict g = GroupVerdict g 0 0 0 0
-
-renderLocation :: Location -> Text
-renderLocation loc =
-  locId loc <> "| " <> locAt loc <> "  (" <> renderWhy (locWhy loc) <> ")\n" <> locExcerpt loc
-
-askLocations
-  :: Member Jev effs
-  => Text -> [Text] -> Text -> Int -> [Location] -> Eff effs (Double, [Judgment])
-askLocations symbol owned command exit locations
-  | null locations = pure (0, [])
-  | otherwise = do
-      let packet =
-            #grounded := J.noul
-                   ("Does `locations` contain source excerpts that mention " <> symbol <> "?")
-              :& #each := J.each locId
-                   (\loc ->
-                        #must_change := J.noul (renderLocation loc
-                          <> "\n\nTo make `command` succeed, must the code shown at this location be edited?")
-                     :& #already_handles := J.noul (renderLocation loc
-                          <> "\n\nDoes the code shown at this location already handle " <> symbol <> "?")
-                     :& #is_test := J.noul (renderLocation loc
-                          <> "\n\nIs the code shown at this location inside a test?")
-                     :& #declares := J.noul (renderLocation loc
-                          <> "\n\nDoes this location declare " <> symbol <> " rather than consume it?"))
-                   locations
-      answer <- J.ask
-        (J.rawState (object
-          [ "command" .= command
-          , "exit_status" .= exit
-          , "owned_paths" .= owned
-          , "symbol" .= symbol
-          , "locations" .= Text.intercalate "\n" (map renderLocation locations)
-          ]))
-        packet
-      case answer of
-        Left _ -> pure (0, [ blankJudgment | _ <- locations ])
-        Right response ->
-          let answers = J.answers response
-              perLoc = [ (locId l, per) | (l, per) <- answers.each ]
-          in pure
-             ( answers.grounded.yes
-             , [ case lookup (locId loc) perLoc of
-                   Nothing -> blankJudgment
-                   Just per -> Judgment
-                     { mustChange = per.must_change.yes
-                     , alreadyHandles = per.already_handles.yes
-                     , isTest = per.is_test.yes
-                     , declaresSymbol = per.declares.yes
-                     , assertsRequirement = Nothing
-                     }
-               | loc <- locations
-               ]
-             )
-
-blankJudgment :: Judgment
-blankJudgment = Judgment 0 0 0 0 Nothing
-
--- The evidence-dependent step. Which bodies arrive here is decided by the
--- previous request's `is_test` answers, and each carries the whole enclosing
--- definition rather than a window, because an assertion can sit anywhere in a
--- test.
-askAssertions
-  :: Member Jev effs
-  => [Text] -> Text -> [(Location, Text)] -> Eff effs [(Text, Double)]
-askAssertions requirements command bodies
-  | null bodies = pure []
-  | otherwise = do
-      let packet =
-            #each := J.each (locId . fst)
-                   (\(loc, body) ->
-                        #asserts := J.noul (locId loc <> "| " <> locAt loc <> "\n" <> body
-                          <> "\n\nDoes this test assert an outcome listed in `requirements`, rather than only constructing state or calling the code?"))
-                   bodies
-      answer <- J.ask
-        (J.rawState (object
-          [ "command" .= command
-          , "requirements" .= requirements
-          , "bodies" .= Text.intercalate "\n"
-              [ locId loc <> "| " <> locAt loc <> "\n" <> body | (loc, body) <- bodies ]
-          ]))
-        packet
-      case answer of
-        Left _ -> pure []
-        Right response ->
-          let answers = J.answers response
-          in pure [ (locId loc, per.asserts.yes) | ((loc, _), per) <- answers.each ]
-
--- ---------------------------------------------------------------------------
--- Rendering
--- ---------------------------------------------------------------------------
-
--- One screen. Obligations first, then what not to touch, then anything the
--- reader has to decide, then what was not looked at.
-renderInvestigation :: Investigation -> Text
-renderInvestigation inv = Text.unlines
-  ( [ invCommand inv <> " exited " <> Text.pack (show (invExit inv))
-        <> subjectLine
-    , ""
-    ]
-    ++ strategyLines
-    ++ [ "", obligationHeading ]
-    ++ bullets [ locAt loc <> "  (" <> renderWhy (locWhy loc) <> ")" | loc <- invMustEdit inv ]
-    ++ [ "", "leave alone:" ]
-    ++ bullets [ locAt loc <> "  (" <> renderWhy (locWhy loc) <> ")" | loc <- invLeaveAlone inv ]
-    ++ alternativeLines
-    ++ [ "", "undecided, and the report will not decide for you:" ]
-    ++ bullets
-         [ locAt loc <> "  (" <> renderWhy (locWhy loc) <> undecidedNote p <> ")"
-         | (loc, p) <- invUndecided inv
-         ]
-    ++ [ "", "related test locations:" ]
-    ++ bullets
-         [ locAt loc <> assertionNote loc | loc <- invRelatedTestLocations inv ]
-    ++ ownershipLines
-    ++ [ "" | invIgnoreCompilerSuggestion inv ]
-    ++ [ "the compiler's suggested fix inserts a placeholder; do not apply it as written"
-       | invIgnoreCompilerSuggestion inv
-       ]
-    ++ [ "", "coverage:" ]
-    ++ bullets
-         ( [ Text.pack (show (candidatesExamined inv')) <> " of "
-               <> Text.pack (show (candidatesFound inv')) <> " candidate locations examined" ]
-             ++ [ "not examined: " <> Text.intercalate ", " (unexamined inv')
-                | not (null (unexamined inv'))
-                ]
-             ++ [ Text.pack (show (testBodiesRead inv')) <> " test bodies read" ]
-             ++ [ "test bodies not read: " <> Text.intercalate ", " (testBodiesSkipped inv')
-                | not (null (testBodiesSkipped inv'))
-                ]
-             ++ [ "examined and not listed above: "
-                    <> Text.intercalate ", " (map locAt (invOmitted inv))
-                | not (null (invOmitted inv))
-                ]
-             ++ notes inv'
-         )
-  )
+streamLabel :: Cmd.CommandStream -> StreamEvidence -> Text
+streamLabel name stream = shown name <> " " <> clip 180 (shown (streamStop stream)) <> endpoint
   where
-    inv' = invCoverage inv
-    strategyLines = case invStrategy inv of
-      CallersCatchUp ->
-        [ "the change at the definition was meant, so the reported sites have to catch up with it"
-        , "  " <> invStrategyExplained inv
-        ]
-      RestoreDefinition at ->
-        [ "the change at " <> at <> " was not meant, so putting it back is the repair"
-        , "  " <> invStrategyExplained inv
-        ]
-      StrategyUnclear why ->
-        [ "two repairs fit this failure and nothing said which was meant, so this report"
-        , "does not choose between them. Both are set out below."
-        , "  " <> why
-        ]
-    obligationHeading = case invStrategy inv of
-      StrategyUnclear _ -> "under the repair that puts the definition back, edit:"
-      _ -> "must be edited:"
-    alternativeLines = case invStrategy inv of
-      StrategyUnclear _ ->
-        ( "" : "under the repair that brings the callers up to date, edit:" : [] )
-          ++ bullets [ locAt loc <> "  (" <> renderWhy (locWhy loc) <> ")" | loc <- invAlternative inv ]
-      _ -> []
-    undecidedNote p
-      | p <= 0 = ""
-      | otherwise = "; " <> Text.pack (show (round (p * 100) :: Int)) <> " in 100 that it is involved"
-    subjectLine
-      | not (Text.null (invSymbol inv)) = "; the diagnostics are about " <> invSymbol inv
-      | otherwise = " with no symbol named; searched for " <> describePlan (invSearchPlan inv)
-    bullets [] = ["  (none)"]
-    bullets xs = map ("  - " <>) xs
-    assertionNote loc =
-      case [ p | (l, j) <- invJudgments inv, locId l == locId loc, Just p <- [assertsRequirement j] ] of
-        (p : _)
-          | p >= 0.6 -> "  (asserts a listed requirement)"
-          | otherwise -> "  (exercises the code but asserts no listed requirement)"
-        [] -> "  (body not read)"
-    ownershipLines = case invOwnershipRequest inv of
-      Nothing -> []
-      Just request ->
-        [ ""
-        , "requires an ownership decision, which this investigation does not make:"
-        , "  " <> requestReason request
-        , "  proposed addition to the owned paths: "
-            <> Text.intercalate ", " (requestPaths request)
-        ]
-          ++ [ "  - " <> at <> "  (" <> why <> ")" | (at, why) <- requestSites request ]
+    endpoint = case reverse (streamPages stream) of
+      [] -> ""
+      page : _ ->
+        let info = Cmd.pageDetails page
+        in " bytes=" <> shown (Cmd.outputStart info) <> ".." <> shown (Cmd.outputEnd info)
+            <> "/" <> shown (Cmd.outputAvailableEnd info)
+            <> if streamStop stream == StreamComplete then ""
+               else " read_output offset=" <> shown (Cmd.outputEnd info)
+                 <> " lost=" <> shown (Cmd.outputLostBytes info) <> " lossy=" <> shown (Cmd.outputLossy info)
+
+scopeLabel :: [Text] -> Text -> Text
+scopeLabel owned path = case scopeOf owned path of
+  InScope -> " [in scope]"
+  OutsideScope -> " [outside scope]"
+  Unassessed -> " [scope unknown]"
+
+renderGroup :: [Text] -> DiagnosticGroup -> Text
+renderGroup owned g = clip 200 (groupHeadline g)
+  <> " (" <> shown (groupSize g) <> " occurrences)"
+  <> T.concat (map ("\n  " <>) (bounded 4 "sites" sites render))
+  where
+    sites = groupShared g ++ map ((,) "primary") (groupPrimaries g)
+    render (label, at) = clip 70 label <> " " <> clip 180 at
+      <> scopeLabel owned (T.takeWhile (/= ':') at)
+
+-- Use a single literal identifier from a diagnostic. Never evaluate text from
+-- the failed command as shell input, a regular expression, or a Git option.
+identifier :: Text -> Maybe Text
+identifier headline = case T.splitOn "`" headline of
+  _ : token : _ : _ -> case reverse (T.splitOn "::" token) of
+    leaf : _ | T.length leaf >= 3 && T.length leaf <= 96
+             , T.any letter leaf && T.all word leaf -> Just leaf
+    _ -> Nothing
+  _ -> Nothing
+  where
+    letter c = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+    word c = letter c || c == '_' || (c >= '0' && c <= '9')
+
+-- Named test output is direct evidence. A search result in a conventional
+-- test path is only a candidate until the actor inspects its assertions.
+failedTest :: Text -> Bool
+failedTest line = "FAILED " `T.isPrefixOf` line ||
+  ("test " `T.isPrefixOf` line && " ... FAILED" `T.isSuffixOf` line)
+
+summarize :: [Text] -> Int -> Cmd.CommandStream -> StreamEvidence -> ([Text], [Text])
+summarize owned exit name stream = (summary, terms)
+  where
+    body = streamText stream
+    diagnostics = splitDiagnostics body
+    (sample, skipped) = splitAt 24 diagnostics
+    groups = groupDiagnostics sample
+    tests = filter failedTest (T.lines body)
+    terms = [term | d <- sample, Just term <- [identifier (diagHeadline d)]]
+    summary = [streamLabel name stream]
+      ++ ["marker " <> Reflex.reflexClass matched | Just matched <- [Reflex.reflexFor exit body]]
+      ++ bounded 4 "failing tests" tests (clip 180)
+      ++ bounded 4 "diagnostic groups" groups (renderGroup owned)
+      ++ [shown (length skipped) <> " additional diagnostics omitted" | not (null skipped)]
+      ++ [clip 350 (T.strip body) | null tests && null groups && not (T.null body)]
+
+-- Git terminates the filename and line number with NUL. A newline may
+-- be part of a filename, so never split the output into lines first.
+matchRows :: Text -> Maybe [(Text, Text, Text)]
+matchRows raw
+  | T.null raw = Just []
+  | otherwise = do
+      (path, afterPath) <- field "\0" raw
+      (number, afterNumber) <- field "\0" afterPath
+      (line, rest) <- field "\n" afterNumber
+      if T.null path || T.any (`elem` ['\r','\n']) path || not (positive number)
+        then Nothing
+        else ((path, number, line) :) <$> matchRows rest
+  where
+    field delim body =
+      let (part, suffix) = T.breakOn delim body
+      in if T.null suffix then Nothing else Just (part, T.drop 1 suffix)
+
+renderMatch :: [Text] -> (Text, Text, Text) -> Text
+renderMatch owned (path, line, body) =
+  clip 180 path <> ":" <> line <> scopeLabel owned path <> hint <> " " <> clip 130 (T.strip body)
+  where
+    parts = T.splitOn "/" path
+    testLike s = s `elem` ["test", "tests", "tests.rs"] || "test_" `T.isPrefixOf` s
+      || any (`T.isSuffixOf` s) ["_test.py", "_test.rs", "_tests.rs", "Tests.hs", "Checks.hs"]
+    hint = if any testLike parts then " [test candidate]" else ""
+
+-- Foreground Bash does not capture a starting revision. Keep current worktree
+-- matches distinct from sites observed in the retained command.
+candidates :: (Member Commands effects, Member Watches effects)
+  => EvidenceBudget -> [Text] -> Text -> Eff effects [Text]
+candidates budget owned term = do
+  started <- Cmd.tryStart (Cmd.argv
+    ["git", "grep", "-n", "-z", "-I", "-F", "-w", "--no-color", "--no-textconv", "--threads=1",
+     "-e", term, "--", "*.rs", "*.hs", "*.py"])
+  case started of
+    Left err -> pure [label <> " unavailable " <> clip 200 (Cmd.renderCommandError err)]
+    Right job@(Job key) -> do
+      observed <- Cmd.tryObserve (Cmd.For (Cmd.seconds 10)) job
+      let heading = label <> " session_id=" <> key
+      case observed of
+        Right (Cmd.CommandFinished result) -> do
+          evidence <- recoverRetained budget job
+          pure (heading : renderSearch result evidence)
+        Right status -> pure [heading <> " still " <> shown status <> " after 10s, search incomplete"]
+        Left err -> pure [heading <> " unavailable " <> clip 200 (shown err)]
+  where
+    label = "Current tracked Rust/Haskell/Python checkout, git grep " <> term
+    renderSearch result evidence =
+      let out = retainedStdout evidence
+          err = retainedStderr evidence
+          rows = streamText out
+          status = [clip 240 (shown result), streamLabel Cmd.Stdout out, streamLabel Cmd.Stderr err]
+            ++ [clip 200 (streamText err) | not (T.null (streamText err))]
+      in status ++ case (Cmd.commandOutcome result, Cmd.commandCleanup result) of
+           (Cmd.CommandExited 0, Cmd.CommandClean) ->
+             case matchRows rows of
+               Just hits | not (null hits) -> bounded 8 "matches" hits (renderMatch owned)
+               _ -> ["No complete candidate rows decoded. Inspect the retained grep job."]
+           (Cmd.CommandExited 1, Cmd.CommandClean)
+             | streamStop out == StreamComplete && streamStop err == StreamComplete
+             , T.null (streamText err) && T.null rows -> ["No matches."]
+           _ -> ["Search unavailable. Inspect the retained grep job."]
+
+-- | Inspect both retained streams of a failed Bash session. One optional
+-- current-tree search gathers candidate references without rerunning the check.
+investigate :: (Member Commands effects, Member Watches effects)
+  => Text -> [Text] -> Eff effects Text
+investigate key owned = do
+  found <- Cmd.tryLookupJob key
+  case (found, evidenceBudget pageBudget) of
+    (Left issue, _) -> pure (header <> " unavailable " <> clip 220 (Cmd.renderCommandError issue))
+    (_, Left issue) -> pure (shown issue)
+    (Right retained, Right budget) -> do
+      evidence <- recoverRetained budget retained
+      case retainedStatus evidence of
+        Cmd.CommandFinished result -> case (Cmd.commandOutcome result, Cmd.commandCleanup result) of
+          (Cmd.CommandExited exit, Cmd.CommandClean) | exit /= 0 -> do
+            let (errors, stderrTerms) = summarize owned exit Cmd.Stderr (retainedStderr evidence)
+                (output, stdoutTerms) = summarize owned exit Cmd.Stdout (retainedStdout evidence)
+            extra <- case stderrTerms ++ stdoutTerms of
+              term : _ -> candidates budget owned term
+              [] -> pure ["No quoted identifier to search. Inspect the failed job with read_output."]
+            pure (T.unlines ([header, shown result] ++ errors ++ output ++ extra))
+          _ -> pure (header <> " " <> clip 240 (shown result) <> "\nNo search. Inspect the original job with read_output.")
+        status -> pure (header <> " " <> shown status <> "\nStill live. Observe this session with write_stdin.")
+  where header = "session_id=" <> clip 128 key

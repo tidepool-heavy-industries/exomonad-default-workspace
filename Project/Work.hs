@@ -1,3 +1,4 @@
+{-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE GADTs #-}
@@ -12,7 +13,7 @@
 module Project.Work
   ( task, projectPrompt, taskContext, reviewContext, decisionContext
   , withDecision, updateDecision, designQuestion, raiseQuestion, resolveQuestion
-  , WorkspaceEffects, workspaceAgentSpec, CodingEffects, coderSpec, WorkAdmissionError (..)
+  , WorkspaceEffects, workspaceAgentSpec, CodingEffects, coderSpec, coderSpecFor, WorkAdmissionError (..)
   , spawnTask, implement, reviewCandidate, reviewCommit, requestReview, repair
   , candidateAtSubmission, reviewCandidateAtSubmission, admitReviewedCheckpoint
   , requestIncorporation, consultDesign, unownedPaths
@@ -27,11 +28,12 @@ import Tidepool.Effects.Core
   ( Actor, ActorContext, AgentLaunch, AgentInspection, AgentControl, Commands
   , BoundWorktree, WorktreeRegistry, WorktreeAllocation, WorktreeIntegration
   , Notifications, Jev, Console, Reflect, Source, Journal, RepoEvent, ResourceScopes, Sleep, GitRef (..))
-import Tidepool.Agent.Contract (AgentSpec, ConcurrentEffects, HasInstalledAgentApi, KnownToolEffects)
+import Tidepool.Agent.Contract (AgentSpec (afterTurn), ConcurrentEffects, HasInstalledAgentApi, KnownToolEffects)
 import Tidepool.Introspection (Introspection)
 import Tidepool.Model (Model, KnownFamily, SpawnAgent)
 import qualified AgentSpec as Installed
 import qualified Project.Tools as Tools
+import qualified Project.Watchdog as Watchdog
 import Tidepool.Worktree (renderGitOid)
 import qualified Tidepool.Command as Cmd
 import Exomonad.Contrib.Types
@@ -53,8 +55,26 @@ workspaceAgentSpec = Installed.agentSpec
 -- instantiate the ordinary workspace row.
 type CodingEffects = FsRead ': FsWrite ': WorkspaceEffects
 
-coderSpec :: AgentSpec (Tools.CodingTools CodingEffects) CodingEffects
-coderSpec = Tools.withFileTools Installed.agentSpec
+-- The lead and workers install the same policy with their own effect rows.
+type CodingRequirements effects =
+  ( KnownToolEffects effects, ConcurrentEffects effects
+  , Member Commands effects, Member Watches effects, Member Console effects
+  , Member Jev effects, Member Reflect effects, Member Replies effects
+  , Member BoundWorktree effects, Member FsRead effects, Member FsWrite effects
+  , Member Journal effects, Member Notifications effects, Member ActorContext effects )
+
+coderSpec :: CodingRequirements effects => AgentSpec (Tools.CodingTools effects) effects
+coderSpec = coderWith mempty
+
+-- Scope is supplied by the issuing assignment for both fresh and captured
+-- workers. The check covers observed publications. Integration still checks
+-- all changed paths in the submitted commit.
+coderSpecFor :: Task -> AgentSpec (Tools.CodingTools CodingEffects) CodingEffects
+coderSpecFor job = coderWith (Watchdog.stayWithin (ownedPaths job))
+
+coderWith :: CodingRequirements effects => Watchdog.Rules -> AgentSpec (Tools.CodingTools effects) effects
+coderWith additional = (Tools.withFileTools Installed.agentSpec)
+  { afterTurn = Just (Watchdog.watchWith (additional <> Watchdog.codingRules)) }
 
 -- Admission failure retains a successfully spawned idle actor when only its
 -- request was refused. Execution and authored Outcome errors remain separate.
@@ -135,7 +155,7 @@ spawnTask
   => Model modelFamily -> Workspace -> Task -> Eff effects (Either SpawnError AgentRef)
 spawnTask model workspace work =
   spawnSubagent (FreshCtx (taskContext work)) workspace
-    ((defaultSpawnOptions model coderSpec)
+    ((defaultSpawnOptions model (coderSpecFor work))
       { spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just (taskName work) })
 
 implement

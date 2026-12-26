@@ -1,119 +1,48 @@
-# Reading a failed check with `Project.Investigate`
+# Reading a failed check
 
-One call turns the literal output of a failed `./check.sh` into the list of
-places that must change, the places that must not, the related tests, and
-whether the work reaches outside the paths you own. It runs its own `git`
-reads, so you do not spend turns narrating a sequence of file opens.
-
-## The call
+Use `Project.Investigate` from a notebook in the actor that ran the check.
+Pass the original Bash `session_id` and the files or directories assigned to
+you. The shared workspace fixture `checks/investigate.hs` binds `failedKey`
+from a failed job and runs this cell.
 
 ```haskell
 import qualified Project.Investigate as Inv
-
-Inv.renderInvestigation <$> Inv.investigate
-  Inv.defaultInvestigationPolicy
-  "/home/inanna/dev/exomonad-evals/tui-test-app"   -- repository to run git in
-  "f726882"                                     -- the revision the check ran on
-  ["src/panels/"]                               -- the paths you own
-  ["adding a tag from the detail panel updates the visible tag list"]
-                                                -- contract clauses a test would assert
-  ["the commit deliberately adds a limit parameter to store::load"]
-                                                -- what the change was for; see below
-  "bash ./check.sh"                             -- the command that failed
-  101                                           -- its exit status
-  checkOutput                                   -- its literal output
+report <- Inv.investigate failedKey ["src/"]
 ```
 
-Keep the `Investigation` itself if you want the numbers; `invJudgments` holds
-every location's raw answers beside the routed lists, so you can apply your own
-floors instead of the policy's. Note that binding the whole record in a
-notebook cell can exhaust the turn's observation budget, because the excerpts
-are large; render it, or read one field, rather than binding it whole.
+Read `report` for the job outcome, cleanup and stream coverage. The check
+never runs again. A live job needs observation with `write_stdin`. A missing
+or inaccessible job needs the original actor and identifier.
 
-## A worked result
+## Finding the evidence
 
-On `f726882`, whose check fails with five `error[E0004]: non-exhaustive
-patterns: app::ActivePanel::Tags not covered`:
+- Each stream gets a separate 65,536-byte page so long stdout cannot displace
+  diagnostics on stderr. The report names each stream and shows the byte
+  range and available end. Use `read_output` with that job, stream and offset
+  for the next page, or offset zero for the original context. A retention gap
+  or decoding loss means evidence is incomplete.
+- The preview groups repeated Rust and GHC diagnostics, lists failing test
+  names and shows literal classifier matches. It examines up to 24 diagnostics
+  per stream and displays up to four groups, four sites per group and four
+  failed tests. Omission counts refer to the captured page. An ellipsis marks
+  shortened text.
+- When a diagnostic headline names a backtick-quoted identifier, the helper
+  can issue one literal `git grep` in the current checkout. It searches tracked
+  Rust, Haskell and Python source for the first usable identifier, preferring
+  stderr. It shows up to eight matches and the search job's own `session_id`.
+  The search gets ten seconds of observation to keep the notebook responsive.
+  A timed-out, refused or incomplete search cannot establish absence.
 
-```
-bash ./check.sh exited 101; the diagnostics are about app::ActivePanel::Tags
+## Interpreting the map
 
-must be edited:
-  - src/panels/status.rs:29  (reported by the compiler in G1)
-  - src/panels/status.rs:49  (reported by the compiler in G1)
-  - src/main.rs:151  (reported by the compiler in G1)
-  - src/main.rs:158  (reported by the compiler in G1)
-  - src/main.rs:136  (reported by the compiler in G1)
+Paths are relative to the repository root. Use a trailing slash for a
+directory, a complete path for a file, or `[]` to leave scope unassessed.
+A match against `src/` covers `src/main.rs` and excludes `src2/main.rs`.
+Check the path base yourself for diagnostics from a different working
+directory. Scope labels grant no authority to edit.
 
-leave alone:
-  - src/app.rs:61  (note: `app::ActivePanel` defined here)
-
-related test locations:
-  - src/app.rs:293  (exercises the code but asserts no listed requirement)
-  - src/app.rs:294  (exercises the code but asserts no listed requirement)
-
-requires an ownership decision, which this investigation does not make:
-  repairing app::ActivePanel::Tags requires edits in files outside the owned
-  paths; another worker's assumptions may depend on them
-  proposed addition to the owned paths: src/main.rs
-  - src/main.rs:151  (reported by the compiler in G1)
-  - src/main.rs:158  (reported by the compiler in G1)
-  - src/main.rs:136  (reported by the compiler in G1)
-
-the compiler's suggested fix inserts a placeholder; do not apply it as written
-
-coverage:
-  - 8 of 8 candidate locations examined
-  - 2 test bodies read
-  - searched for the qualified name ActivePanel::Tags
-  - a broader search for Tags matches 3 lines; only the 2 matching
-    ActivePanel::Tags were examined
-```
-
-## Supply the intent
-
-The `intent` argument is the one input that changes the shape of the answer, and
-it is the one thing the diagnostics cannot supply. A failure like a changed
-signature admits two whole repairs: bring the callers up to date, or put the
-signature back. Given nothing, the report names both and chooses neither, which
-is the honest answer but not a useful one. Given one sentence saying what the
-change was for, it commits, and every obligation follows mechanically.
-
-Put your assignment there, in your own words. A sentence is enough.
-
-## How to read it
-
-**It diagnoses, it does not decide.** An edit outside your owned paths comes
-back as a proposed ownership expansion with the sites and the reason for each.
-It is not permission to make the edit. Reply to your parent with the proposal
-and let them authorise it, revise the contract, or give the work to whoever
-owns those files. A mechanical consequence of your own change is still a change
-another worker may be assuming did not happen.
-
-**Coverage is part of the answer.** A budget can stop the search, and when it
-does the report says how many candidates it did not examine and what a broader
-search would have matched. Do not read a short `must be edited` list as proof
-there is nothing else; read the coverage lines.
-
-**`related test locations` means related, not sufficient.** A location is
-listed there because it is test code that touches the same thing. Whether it
-asserts anything you were asked to deliver is the separate note in parentheses,
-and it is only present when you passed contract clauses in. "Exercises the code
-but asserts no listed requirement" means the test will not catch a regression
-in what you were asked for.
-
-**Probabilities, not verdicts.** Each routed list comes from a floor applied to
-a probability. `invJudgments` keeps the numbers. A location just under a floor
-is not a location the model said no to.
-
-## What it costs
-
-Two model requests, or three when related tests are found and contract clauses
-were supplied. Roughly one `git grep` and one `git show` per file involved.
-
-## When it will not help
-
-A failure whose output carries no `path:line:col` diagnostics at all: a linker
-error, a test harness that crashed, a timeout. `splitDiagnostics` will find
-nothing and the report will say so in its coverage. Read the raw output
-yourself in that case.
+The failed job supplies the reported locations. The checkout may have changed
+since then. Treat current matches and conventional test filenames as leads.
+Inspect the relevant definition, callers and assertions before deciding
+whether to change the caller or the definition. Ask the owner before
+expanding scope. No model call runs inside this helper.

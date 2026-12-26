@@ -42,10 +42,8 @@ import Tidepool.Effects.Core (Commands, Jev, Reflect)
 -- Configuration is ordinary Haskell on purpose: a workspace can tune these
 -- values and reload its spec without changing a runtime protocol.
 rawLineThreshold, sectionTokens :: Int
--- 'Project.Watchdog.trivialCall' abstains before asking Jev when a
--- finished, non-destructive call's complete frozen payload is no longer than
--- this many lines. Presentation itself no longer gates on line count: output
--- that fits 'max_output_bytes' is shown whole regardless of line count.
+-- Large complete reads can provide evidence of paging across turns.
+-- Display selection is independent and requires an explicit focus.
 rawLineThreshold = 15
 sectionTokens = 512
 

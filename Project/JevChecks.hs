@@ -1,16 +1,16 @@
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- Deterministic checks for the shipped programs' pure decision mechanics.
--- These do not exercise a Jev request: recipe sessions currently install no
--- Jev backend, so model-settled outcomes need a separate scripted seam.
+-- The failure reader and classifier also run without a model backend.
 module Project.JevChecks (investigation, reflex) where
 
+import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)
 import Data.Maybe (isNothing)
 import qualified Data.Text as Text
 import Tidepool.Check
 
+import Project.Checks (script)
 import Project.Investigate
 import Project.Reflex
 
@@ -63,9 +63,35 @@ investigation = do
         diagCode diagnostic == ""
           && ("note: this diagnostic is in a test body", "src/widget.rs:31:1") `elem` diagSites diagnostic
       _ -> False)
-  check "the ambiguity fixture stays inside the policy's undecided band"
-    (mustChangeUnclear defaultInvestigationPolicy < 0.51
-      && 0.51 < mustChangeFloor defaultInvestigationPolicy)
+  check "file and directory ownership respects complete path components"
+    (scopeOf ["src/lib.rs"] "src/lib.rs" == InScope
+      && scopeOf ["src/lib.rs"] "src/lib.rs.bak" == OutsideScope
+      && scopeOf ["src/"] "src/lib.rs" == InScope
+      && scopeOf ["src/"] "src2/lib.rs" == OutsideScope)
+  check "missing ownership and unsafe diagnostic paths remain unassessed"
+    (scopeOf [] "src/lib.rs" == Unassessed
+      && all ((== Unassessed) . scopeOf ["src/"])
+        ["src/../test.rs", "/abs.rs", "src//x.rs", "src/./x.rs"])
+  check "GHC locations survive a diagnostic without a Rust arrow"
+    (case splitDiagnostics "src/A.hs:12:9: error: [GHC-88464] Variable not in scope" of
+      [d] -> diagSites d == [("primary", "src/A.hs:12:9")]
+      _ -> False)
+  check "only real diagnostic markers supply locations"
+    (null (diagnosticSites ["  | -- \"--> src/foo.rs:1:2\"", "  --> src/lib.rs:abc:2"]))
+  owner <- root
+  void $ checkpoint owner "test_triage.rs"
+    "fn test_trigger() { triage_fixture_symbol() }\n" "retained diagnostic fixture"
+  script owner "investigate"
+  assertCell owner "retained failure reports its own session, outcome and named streams"
+    "all (\\s -> s `T.isInfixOf` report) [failedKey, \"CommandExited 7\", \"CommandClean\", \"Stderr\", \"Stdout\", \"test fixture::fails\"]"
+  assertCell owner "diagnostics distinguish owned and adjacent files and locate a related test"
+    "all (\\s -> s `T.isInfixOf` report) [\"src/core.rs:1:2 [in scope]\", \"src2/lib.rs:3:4 [outside scope]\", \"test_triage.rs:1 [outside scope] [test candidate]\", \"git grep\"]"
+  assertCell owner "a missing job cannot become an empty successful search"
+    "\"unavailable\" `T.isInfixOf` missingReport && not (\"git grep\" `T.isInfixOf` missingReport)"
+  assertCell owner "clean exit skips search even for diagnostic-looking output"
+    "\"CommandExited 0\" `T.isInfixOf` cleanReport && not (\"git grep\" `T.isInfixOf` cleanReport)"
+  assertCell owner "large retained stream reports its recovery offset and preserves the other stream"
+    "all (\\s -> s `T.isInfixOf` clippedReport) [\"StreamBudgetReached\", \"offset=65536\", \"retained-other-stream\"]"
 
 reflex :: Member RecipeCheck effects => Eff effects ()
 reflex = do

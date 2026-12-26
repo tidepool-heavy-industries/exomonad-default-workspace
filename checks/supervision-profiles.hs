@@ -1,16 +1,11 @@
 import qualified Project.SupervisionProfiles as Profiles
 import qualified Project.Watchdog as Watchdog
 
-let reviewerPolicy =
-      Profiles.extendRole
-        Profiles.Reviewer
-        [Watchdog.stayWithin "tidepool-actor"]
-
-let explicitlyAssigned path
-      | path == "review-wave/exact-reviewer" = reviewerPolicy
-      | otherwise = []
-
-( Profiles.roleName Profiles.Reviewer
-  , map Watchdog.heuristicName (explicitlyAssigned "review-wave/exact-reviewer")
-  , map Watchdog.heuristicName (explicitlyAssigned "review-wave/not-assigned")
-  )
+let reviewer = Profiles.roleRules Profiles.Reviewer
+let assigned = Watchdog.stayWithin ["src/Scope.hs"] <> Profiles.roleRules Profiles.Implementer
+let checks = [ null (Watchdog.names reviewer)
+             , null (Watchdog.names (Profiles.roleRules Profiles.Researcher))
+             , Watchdog.names assigned == "stay_within" : Watchdog.names Watchdog.codingRules
+             , Watchdog.names (mempty <> assigned <> mempty) == Watchdog.names assigned ]
+True <- pure (and checks)
+(Profiles.roleName Profiles.Reviewer, Watchdog.names reviewer, Watchdog.names assigned)

@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -13,7 +14,7 @@ import qualified Project.Browse as B
 import qualified Project.Edit as E
 import qualified Project.Slots as S
 import Project.Tools (WorkspaceTools)
-import Project.Work (coderSpec, workspaceAgentSpec)
+import Project.Work (CodingEffects, coderSpec, workspaceAgentSpec)
 import Tidepool.Agent.Contract
   ( AgentSpec, specTools, compileInstalledTools, declarations, ToolDeclaration (..)
   , ToolSchedule (..), ToolImplementation (..), renderToolCompileError )
@@ -65,7 +66,7 @@ surfaceChecks =
   ]
   where
     surface result = either (error . T.unpack . renderToolCompileError) declarations result
-    coder = surface (compileInstalledTools (specTools coderSpec))
+    coder = surface (compileInstalledTools (specTools (coderSpec @CodingEffects)))
     workspace = surface (compileInstalledTools (specTools workspaceAgentSpec))
     reviewSpec = Installed.agentSpec :: AgentSpec (WorkspaceTools ReviewerEffects) ReviewerEffects
     reviewer = surface (compileInstalledTools (specTools reviewSpec))
@@ -157,6 +158,7 @@ checks = surfaceChecks ++
   , ("preview_overlapping_context_once", E.preview lines20 [(18,19),(22,23)] == rows 4 18)
   , ("preview_disjoint_context", E.preview lines20 [(0,1),(37,38)] == rows 1 7 <> "…\n" <> rows 13 20)
   , ("preview_whole_write", E.replacementRange "a\nb\nc\n" "a\nnew\nc\n" == (2,5))
+  , ("preview_changed_multibyte_character", E.replacementRange "aαz" "aβz" == (1,2))
   , ("write_distinguishes_modes", case fromJSON (object ["mode" .= String "create","path" .= String "f","contents" .= String "ok"]) of
       Success (E.Write "f" E.Create "ok") -> True
       _ -> False)
