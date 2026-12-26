@@ -3,13 +3,14 @@
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TypeOperators #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Read-only inspection in one ordered context lane. Only the fixed
 -- recipe constructors below select commands, even from Haskell.
 module Project.Lenses
-  ( Inspection(..), inspection, comparingFiles, byFile, recallPage
+  ( Inspection(..), inspection, comparingFiles, inspectionWith, Views(..), Lookup(..), byFile, recallPage
   , Find(..), Search(..), Diff(..), Recipe, findFiles, searchText, gitDiff
-  , arguments, inspect, execute, finish
+  , arguments, inspect, execute, finish, relative
   , HistoryQuery(..), historyRecipe, recipeSlot
   ) where
 
@@ -55,24 +56,50 @@ data Inspection mode = Inspection
   , git_diff :: mode :- Sync (Call Diff (Either Text Page))
   } deriving (Generic)
 
-inspection ::
+data Views = SingleSlot | ByFile
+
+-- A caller can budget discovery separately from opening a citation or recall.
+data Lookup = Discovery Text | OpenSource Text | Recall deriving (Eq, Show)
+
+inspection, comparingFiles ::
   (Member Commands effects, Member Watches effects, Member FsRead effects, Member Reflect effects)
   => Inspection (AsServerT (Eff effects))
-inspection = Inspection
+inspection = inspectionWith SingleSlot (const (pure (Right ())))
+comparingFiles = inspectionWith ByFile (const (pure (Right ())))
+
+-- Debit the task's allowance before reading, including unsuccessful lookups.
+-- One browse invocation has a single shared display budget across its ranges.
+inspectionWith :: forall effects.
+  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Reflect effects)
+  => Views -> (Lookup -> Eff effects (Either Text ()))
+  -> Inspection (AsServerT (Eff effects))
+inspectionWith view admit = Inspection
   { find_files = presentWith (either id Slots.present) $ syncTool
-      "List tracked files. Optional glob like *.hs or src/**/*.rs. Default slot files."
-      (inspect . findFiles)
+      "List tracked files. Optional glob like *.hs or src/**/*.rs. Default slot files." $
+        \q@(Find mask _) -> discover ("find " <> fromMaybe "*" mask) (inspect (findFiles q))
   , search_text = presentWith (either id Slots.present) $ syncTool
-      "Search a regex pattern. Optional relative paths, globs like *.hs, context 0-10. With globs, paths are directories. Default slot search."
-      (inspect . searchText)
+      "Search a regex pattern. Optional relative paths, globs like *.hs, context 0-10. With globs, paths are directories. Default slot search." $
+        \q@(Search regex roots masks _ _) ->
+          discover (T.unwords ("search" : regex : concatMap (fromMaybe []) [roots,masks])) (inspect (searchText q))
   , browse = presentWith (either id Slots.present) $ syncTool
-      "Read path from firstLine (default 1) to lastLine (default 240 lines). Batch more ranges in also. Default slot source."
-      Browse.readPage
-  , recall_page = recallPage
+      ("Read path from firstLine (default 1) through lastLine (default 240 lines). Batch ranges in also. " <>
+        case view of
+          SingleSlot -> "Default slot source."
+          ByFile -> "Default slot per primary file. Name a slot to keep another range.") $
+        \q@(Browse.Request path _ _ _ _) -> gated (OpenSource (T.take 240 path)) (Browse.readPage (select q))
+  , recall_page = recallWith (admit Recall)
   , git_diff = presentWith (either id Slots.present) $ syncTool
-      "Compare a full 40-hex base commit to HEAD. Excludes uncommitted edits. Optional literal relative paths. Default slot diff."
-      (inspect . gitDiff)
+      "Compare a full 40-hex base commit to HEAD. Excludes uncommitted edits. Optional literal relative paths. Default slot diff." $
+        \q@(Diff oid _ _) -> discover ("diff " <> oid) (inspect (gitDiff q))
   }
+  where
+    select = case view of
+      SingleSlot -> id
+      ByFile -> byFile
+    discover labelText = gated (Discovery (T.take 240 labelText))
+    gated :: Lookup -> Eff (ContextOrderedEffects effects) (Either Text a)
+          -> Eff (ContextOrderedEffects effects) (Either Text a)
+    gated name action = raiseContextOrdered (admit name) >>= either (pure . Left) (const action)
 
 -- Keep the primary file visible while inspecting a second file.
 -- Further reads of one file replace its page unless the caller names a slot.
@@ -81,21 +108,18 @@ byFile (Browse.Request file Nothing start end rest) =
   Browse.Request file (Just ("source/" <> file)) start end rest
 byFile request = request
 
-comparingFiles ::
-  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Reflect effects)
-  => Inspection (AsServerT (Eff effects))
-comparingFiles = inspection { browse = presentWith (either id Slots.present) $ syncTool
-  "Read the current checkout from firstLine (default 1) through lastLine (default 240 lines). The primary path selects the slot for this batch. Name a slot to keep another range."
-  (Browse.readPage . byFile) }
-
 -- Named slots always point back to this retrieval operation, including
 -- on readers that have no command tools.
 recallPage :: Member Reflect effects
            => AsServerT (Eff effects) :- Sync (Call Slots.Recall (Either Text Page))
-recallPage = presentWith (either id Slots.present) $ syncTool
+recallPage = recallWith (pure (Right ()))
+
+recallWith :: Member Reflect effects => Eff effects (Either Text ())
+           -> AsServerT (Eff effects) :- Sync (Call Slots.Recall (Either Text Page))
+recallWith admit = presentWith (either id Slots.present) $ syncTool
   "Retrieve one earlier page by marker. Optional entry is 1-based. Replaces the recall slot." $
   \request -> do
-    historical <- raiseContextOrdered (Slots.recall request)
+    historical <- raiseContextOrdered (admit >>= either (pure . Left) (const (Slots.recall request)))
     traverse (Slots.single "inspection" "recall" "recall" []) historical
 
 -- Keep the exact argv with each successful observation for historical recall.
