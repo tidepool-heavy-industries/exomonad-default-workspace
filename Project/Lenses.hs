@@ -7,7 +7,7 @@
 -- | Read-only inspection in one ordered context lane. Only the fixed
 -- recipe constructors below select commands, even from Haskell.
 module Project.Lenses
-  ( Inspection(..), inspection, recallPage
+  ( Inspection(..), inspection, comparingFiles, byFile, recallPage
   , Find(..), Search(..), Diff(..), Recipe, findFiles, searchText, gitDiff
   , arguments, inspect, execute, finish
   , HistoryQuery(..), historyRecipe, recipeSlot
@@ -73,6 +73,20 @@ inspection = Inspection
       "Compare a full 40-hex base commit to HEAD. Excludes uncommitted edits. Optional literal relative paths. Default slot diff."
       (inspect . gitDiff)
   }
+
+-- Keep the primary file visible while inspecting a second file.
+-- Further reads of one file replace its page unless the caller names a slot.
+byFile :: Browse.Request -> Browse.Request
+byFile (Browse.Request file Nothing start end rest) =
+  Browse.Request file (Just ("source/" <> file)) start end rest
+byFile request = request
+
+comparingFiles ::
+  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Reflect effects)
+  => Inspection (AsServerT (Eff effects))
+comparingFiles = inspection { browse = presentWith (either id Slots.present) $ syncTool
+  "Read the current checkout from firstLine (default 1) through lastLine (default 240 lines). The primary path selects the slot for this batch. Name a slot to keep another range."
+  (Browse.readPage . byFile) }
 
 -- Named slots always point back to this retrieval operation, including
 -- on readers that have no command tools.
