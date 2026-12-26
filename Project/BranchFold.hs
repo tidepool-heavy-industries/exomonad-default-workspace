@@ -29,13 +29,15 @@ select active requested
       _ -> Left "Expected one active original for each ledger entry."
 
 retire :: (Member ContextReadWrite e, Eq a)
-       => (Value -> Maybe a) -> [(a,Text)] -> Eff e (Either Text Int)
-retire decode expected = do
+       => (Value -> Maybe a) -> ([a] -> Either Text [(a,Text)]) -> Eff e (Either Text Int)
+retire decode choose = do
   context <- C.getContext
   let targets = C.textTargets context
   active <- catMaybes <$> mapM (original decode)
     [t | t <- targets, C.targetSelector t == C.ToolResultText]
-  case select active expected of
+  -- Choose against the same verified originals that the patch consumes.
+  -- A previously successful fold is already projected and cannot be reused.
+  case choose (map snd active) >>= select active of
     Left problem -> pure (Left problem)
     Right chosen -> do
       let patch = C.contextPatch (map (uncurry C.replaceText) chosen)

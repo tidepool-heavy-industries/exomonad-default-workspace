@@ -76,6 +76,8 @@ snapshot = T.unlines
   , "boundary = 3 + int(count)"
   , "roots, launch = sys.argv[3:boundary], sys.argv[boundary:]"
   , "git = ['git', '--no-replace-objects', '--literal-pathspecs']"
+  , "if subprocess.check_output(git + ['cat-file', '-t', rev]) != b'commit\\n':"
+  , "    raise ValueError('source revision must be a commit')"
   , "tree = subprocess.check_output(git + ['ls-tree', '-rz', rev, '--'] + roots)"
   , "oids, names = [], set()"
   , "for item in tree.removesuffix(b'\\0').split(b'\\0'):"
