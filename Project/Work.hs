@@ -110,7 +110,7 @@ taskContext task = Text.unlines $
   , "Why: " <> rationale task
   , "Owned source: " <> Text.intercalate ", " (ownedPaths task)
   , "Acceptance: " <> acceptance task
-  , "Use this task's source, ownership and acceptance. Relevant operations live in Project.Work; use their supplied examples and qualified `Tidepool.Introspection.info` or `typeOf` when the notebook admits introspection."
+  , "Open the owned files with browse. Use edit or write, then run focused checks with bash. Put respond on the final line of a Haskell cell."
   ] ++ map decisionContext (acceptedDecisions task)
 
 -- Only call after the owning decision and source incorporation have been checked.

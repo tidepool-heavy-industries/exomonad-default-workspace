@@ -118,7 +118,7 @@ guessing = fuzzyRule "guessing" Repeated CommandPair detect
   "Is the agent guessing variants of the same API or flag?"
   where
     detect sample | FailedIn _ <- signal sample =
-      Just (Advise "Several variants have failed. Check the diagnostic's identifier with :info Name in Haskell or read the reported definition before retrying.")
+      Just (Advise "Several variants have failed. Use browse to read the reported definition before retrying. For a workbench binding, use Tidepool.Introspection.info.")
     detect _ = Nothing
 
 blocked = fuzzyRule "blocked" Third WithExplanation detect

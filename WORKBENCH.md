@@ -87,7 +87,7 @@ choose `Repeated` or `Third`, then supply the evidence mode (`CommandPair` or
 `WithExplanation`), detector and one recognition question.
 
 For example, Haskell admits a pair of failures. Jev recognizes guessing at
-an API. The prepared advice suggests checking the identifier with `:info`.
+an API. Use `browse` for the definition or `Tidepool.Introspection.info` for a workbench binding.
 Keep diagnosis and repair in a model turn. Use `Advise` for a local hint.
 Give `Escalate` both a supervisor note and standalone advice.
 
