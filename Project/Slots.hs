@@ -9,6 +9,7 @@
 module Project.Slots
   ( Entry(..), Page(..), Retirement(..), single, batch, publish, present, pageBudget
   , Open, open, active, Recall(..), recall
+  , advancePin, pinnedText
   , Candidate(..), decode, verified, observations, replacement, historical
   ) where
 
@@ -249,3 +250,18 @@ stage (Open _ context pages) incoming =
             C.ContextStageRefused problems -> refused problems
       pure incoming {retirement = result}
   where refused problems = Refused (T.take 280 (T.pack (show problems)))
+
+-- | Move a retention key without changing any visible part of the old prefix.
+-- Unpinned predecessors leave the window at the next plain-text compaction.
+advancePin :: C.Context -> Text -> Text -> [C.ContextChange]
+advancePin context key body =
+  maybe [] (\unit -> [C.unpinUnit unit]) (C.lookupPin key context)
+  ++ [C.appendPinnedNote key body []]
+
+pinnedText :: C.Context -> Text -> Maybe Text
+pinnedText context key = do
+  unit <- C.lookupPin key context
+  case [C.targetText target | target <- C.textTargets context,
+        C.targetReference target == C.unitReference unit, C.targetSelector target == C.MessageText 0] of
+    [body] -> Just body
+    _ -> Nothing

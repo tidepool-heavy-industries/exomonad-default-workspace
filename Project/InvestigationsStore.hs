@@ -1,0 +1,207 @@
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | One CAS file per investigation, independent of the lifetime of its
+-- controller. Only observations cross the restart boundary.
+module Project.InvestigationsStore
+  ( Mode (..), Phase (..), Cleanup (..), Stage (..), Assignment (..)
+  , Snapshot (..), Finding (..), Command (..), Output (..), Exit (..)
+  , Failure (..), Publication, Recovery (..), create, checkpoint, saved, recover
+  , startup, summary, active, interrupt, tombstone, validKey, decodeSnapshot, document
+  ) where
+
+import Control.Monad.Freer (Eff, Member)
+import Data.Text (Text)
+import qualified Data.Text as T
+import GHC.Generics (Generic)
+import Tidepool.Aeson (FromJSON, ToJSON, Value, eitherDecode, fromJSON, resultToEither, toJSON)
+import Tidepool.Aeson.Value (encodeValue)
+import Tidepool.Effects.Core (FsRead, FsWrite, listDirectory)
+import qualified Tidepool.File as File
+import Tidepool.Inspection.Display (Display (..))
+import Tidepool.Records (FsError (..))
+
+data Mode = Quiet | Normal | Live deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Phase = Running | Stopping | Completed | Blocked | Stopped | Interrupted | Discarded
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+-- A terminal outcome alone does not establish that resources were released.
+data Cleanup = Pending | Released | Incomplete [Text]
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Stage = Queued | Working | Answered | Cancelled | Skipped | Failed | Ended
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Assignment = Assignment
+  { question :: Text, revision :: Maybe Text, worker :: Maybe (Int, Int)
+  , request :: Maybe Int, stage :: Stage }
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Finding = Finding
+  { foundBy :: (Int, Int), foundOn :: Int, statement :: Text, evidence :: Value }
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Exit = Exited Int | Signalled Int | OutOfMemory Int | CommandCancelled
+          | CommandFailed Text | CommandUnconfirmed Text
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+-- A retained excerpt has an explicit completeness flag. Refused reads
+-- remain distinct from empty, complete streams.
+data Output = Output { excerpt :: Text, completeOutput :: Bool } | Unavailable Text
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Command = Command
+  { jobId :: Text, exit :: Maybe Exit, stdout :: Maybe Output, stderr :: Maybe Output }
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Snapshot = Snapshot
+  { key :: Text, mode :: Mode, phase :: Phase, cleanup :: Cleanup
+  , assignments :: [Assignment], findings :: [Finding], command :: Maybe Command
+  , blockers :: [Text] }
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Format = Format { version :: Int, investigation :: Snapshot }
+  deriving (Generic, ToJSON, FromJSON)
+
+data Failure
+  = InvalidKey Text | Storage FsError | Stale File.CommitOutcome
+  | DurabilityUnknown File.FileReference Text | InvalidSnapshot Text
+  deriving (Eq, Show)
+
+type Publication = Either Failure File.FileReference
+
+data Recovery = Saved Snapshot | Unreadable Text Failure | NotUpdated Snapshot Failure
+  deriving (Eq, Show)
+
+instance Display Snapshot where displayTree = displayTree . summary
+instance Display Finding where displayTree = displayTree . statement
+instance Display Recovery where
+  displayTree (Saved snap) = displayTree snap
+  displayTree issue = displayTree (T.pack (show issue))
+instance Display Failure where displayTree = displayTree . T.pack . show
+
+directory :: Text
+directory = ".exomonad/state/investigations"
+
+-- ASCII keeps the basename within NAME_MAX including the .json suffix.
+validKey :: Text -> Bool
+validKey name = not (T.null name) && T.length name <= 250 && T.all safe name
+  where
+    safe c = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+          || c >= '0' && c <= '9' || c == '-' || c == '_'
+
+path :: Text -> Text
+path name = directory <> "/" <> name <> ".json"
+
+active :: Snapshot -> Bool
+active snap = phase snap `elem` [Running, Stopping]
+
+interrupt :: Snapshot -> Snapshot
+interrupt snap
+  | active snap = snap { phase = Interrupted, assignments = map end (assignments snap)
+                        , cleanup = Incomplete (existing <> ["Run ended. Resource release unconfirmed."]) }
+  | otherwise = snap
+  where
+    end a | stage a `elem` [Queued, Working] = a { stage = Ended }
+          | otherwise = a
+    existing = case cleanup snap of Incomplete xs -> xs; _ -> []
+
+tombstone :: Snapshot -> Snapshot
+tombstone snap = snap { phase = Discarded, assignments = [], findings = []
+                      , command = Nothing, blockers = [] }
+
+document :: Snapshot -> Value
+document = toJSON . Format 1
+
+decodeSnapshot :: Text -> Value -> Either Failure Snapshot
+decodeSnapshot name value = do
+  Format v snap <- either (Left . InvalidSnapshot) Right (resultToEither (fromJSON value))
+  if v /= 1 then Left (InvalidSnapshot "Unsupported investigation format.")
+  else if not (validKey name) || name /= key snap then Left (InvalidSnapshot "Mismatched key.")
+  else if any (not . belongsTo snap) (findings snap)
+    then Left (InvalidSnapshot "Finding has no matching worker request.")
+  else Right snap
+  where
+    belongsTo snap f = any (\a -> worker a == Just (foundBy f) && request a == Just (foundOn f))
+      (assignments snap)
+
+publication :: Either FsError File.CommitOutcome -> Publication
+publication result = case result of
+  Left problem -> Left (Storage problem)
+  Right conflict@File.Conflict {} -> Left (Stale conflict)
+  Right (File.Published ref File.Durable) -> Right ref
+  Right (File.Published ref (File.VisibleDurabilityUnconfirmed why)) ->
+    Left (DurabilityUnknown ref why)
+
+create :: Member FsWrite e => Snapshot -> Eff e Publication
+create snap
+  | not (validKey (key snap)) = pure (Left (InvalidKey (key snap)))
+  | otherwise = publication <$> File.createFile (path (key snap)) (encodeValue (document snap))
+
+checkpoint :: Member FsWrite e => File.FileReference -> Snapshot -> Eff e Publication
+checkpoint ref snap = publication <$> File.replaceFile ref (encodeValue (document snap))
+
+-- | Read the last published state without touching the active controller.
+saved :: Member FsRead e => Eff e [Recovery]
+saved = readSnapshots (\_ -> pure . Saved)
+
+-- | Call from the sole workspace owner's fresh initialContext, before any
+-- investigation is launched. A reload or ordinary status read must use saved.
+recover :: (Member FsRead e, Member FsWrite e) => Eff e [Recovery]
+recover = readSnapshots $ \ref snap -> if not (active snap) then pure (Saved snap) else do
+  let ended = interrupt snap
+  result <- checkpoint ref ended
+  pure (either (NotUpdated ended) (const (Saved ended)) result)
+
+readSnapshots :: Member FsRead e
+              => (File.FileReference -> Snapshot -> Eff e Recovery) -> Eff e [Recovery]
+readSnapshots inspect = do
+  names <- listDirectory directory
+  case names of
+    Left (FsNotFound _) -> pure []
+    Left issue -> pure [Unreadable directory (Storage issue)]
+    Right files -> mapM readOne [name | file <- files, Just name <- [T.stripSuffix ".json" file]]
+  where
+    readOne name
+      | not (validKey name) = pure (Unreadable name (InvalidKey name))
+      | otherwise = do
+          readBack <- File.readSnapshot (path name)
+          case readBack of
+            Left problem -> pure (Unreadable name (Storage problem))
+            Right file -> case eitherDecode (File.snapshotText file) of
+              Left problem -> pure (Unreadable name (InvalidSnapshot problem))
+              Right value -> case decodeSnapshot name value of
+                Left problem -> pure (Unreadable name problem)
+                Right snap -> inspect (File.snapshotReference file) snap
+
+summary :: Snapshot -> Text
+summary snap = key snap <> " " <> T.pack (show (phase snap))
+  <> ", " <> T.pack (show (length (findings snap))) <> " verified"
+  <> case blockers snap of
+       first : _ -> ", " <> T.take 160 first
+       [] -> case command snap >>= exit of
+         Just outcome -> ", " <> T.take 120 (T.pack (show outcome))
+         Nothing -> case reverse (findings snap) of
+           [] -> ""
+           first : _ -> ", " <> T.take 160 (statement first)
+  <> case cleanup snap of
+       Released -> ""
+       Pending -> ", cleanup pending"
+       Incomplete _ -> ", cleanup incomplete"
+
+startup :: (Member FsRead e, Member FsWrite e) => Eff e Text
+startup = do
+  records <- recover
+  let observations = [line item | item <- records, visible item]
+  pure $ if null observations then "" else T.unlines
+    ("Prior investigations. Live workers and heap state ended. Inspect saved evidence before deciding whether to resume." : observations)
+  where
+    visible (Saved snap) = phase snap /= Discarded
+    visible _ = True
+    line (Saved snap) = summary snap
+    line (Unreadable name problem) = name <> " unreadable, " <> T.take 160 (T.pack (show problem))
+    line (NotUpdated snap problem) = summary snap <> ", interruption could not be saved, "
+      <> T.take 160 (T.pack (show problem))
