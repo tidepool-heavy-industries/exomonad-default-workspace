@@ -13,7 +13,7 @@ module Project.Work
   ( task, projectPrompt, taskContext, reviewContext, decisionContext
   , withDecision, updateDecision, designQuestion, raiseQuestion, resolveQuestion
   , WorkspaceEffects, workspaceAgentSpec, WorkAdmissionError (..)
-  , implement, reviewCandidate, reviewCommit, requestReview, repair
+  , spawnTask, implement, reviewCandidate, reviewCommit, requestReview, repair
   , candidateAtSubmission, reviewCandidateAtSubmission, admitReviewedCheckpoint
   , requestIncorporation, consultDesign, unownedPaths
   ) where
@@ -120,13 +120,21 @@ updateDecision
   => Request result -> AcceptedDecision -> Eff effects (Either ReplyError RequestUpdate)
 updateDecision response = updateRequest response . decisionContext
 
+-- Separate creation from activation so a coordinator can prepare every
+-- checkout before any of the workers start their typed requests.
+spawnTask
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects)
+  => Model modelFamily -> Workspace -> Task -> Eff effects (Either SpawnError AgentRef)
+spawnTask model workspace work =
+  spawnSubagent (FreshCtx (taskContext work)) workspace
+    ((defaultSpawnOptions model workspaceAgentSpec)
+      { spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just (taskName work) })
+
 implement
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
   => Model modelFamily -> Task -> Eff effects (Either WorkAdmissionError (Request (Outcome Candidate), Progress WorkProgress))
 implement model work = do
-  spawned <- spawnSubagent (FreshCtx (taskContext work)) (ForkWorktree currentCheckout)
-    ((defaultSpawnOptions model workspaceAgentSpec)
-      { spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just (taskName work) })
+  spawned <- spawnTask model (ForkWorktree currentCheckout) work
   case spawned of
     Left issue -> pure (Left (WorkSpawnRefused issue))
     Right worker -> do

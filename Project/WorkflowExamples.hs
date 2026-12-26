@@ -8,16 +8,16 @@ module Project.WorkflowExamples
   ( PreparedCheckIssue (..), prepareFocused, awaitFocused
   , CandidateAdmission (..), CandidateAdmissions (..), CandidateSettlement (..)
   , CandidateObservation (..), CandidateRunReport (..)
-  , admitCandidates, awaitCandidates, nextCandidateEvent, scopedCandidates
+  , admitFreshCandidates, admitCandidates, awaitCandidates, nextCandidateEvent, scopedCandidates
   ) where
 
 import Control.Monad.Freer (Eff, Member)
 import qualified Tidepool.Command as Cmd
 import Tidepool.Effects.Core (Commands)
-import Tidepool.Model (Model, KnownFamily, ForkAgent)
+import Tidepool.Model (Model, KnownFamily, ForkAgent, SpawnAgent)
 import Tidepool.Actors.Exomonad
 import Exomonad.Contrib.Types
-import Project.Work (workspaceAgentSpec, taskContext)
+import Project.Work (workspaceAgentSpec, spawnTask, taskContext)
 import Exomonad.Contrib.PrepareContinue
 import Project.TestEvidence
 
@@ -64,6 +64,26 @@ data CandidateAdmission
   | CandidateRequested Task AgentRef (Request (Outcome Candidate)) (Progress WorkProgress)
   deriving (Show)
 
+-- Fresh workers receive the assignment without inheriting the coordinator's
+-- conversation or bindings. There is no checkpoint to acquire or release.
+admitFreshCandidates
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  => Model modelFamily -> [(Workspace, Task)] -> Eff effects [CandidateAdmission]
+admitFreshCandidates model work = do
+  idle <- mapM (\(workspace, job) -> (,) job <$> spawnTask model workspace job) work
+  mapM (activateCandidate ActorOwned) idle
+
+activateCandidate
+  :: Member Replies effects
+  => WorkerLifetime -> (Task, Either SpawnError AgentRef) -> Eff effects CandidateAdmission
+activateCandidate _ (job, Left issue) = pure (CandidateSpawnRefused job issue)
+activateCandidate lifetime (job, Right actor) = do
+  admitted <- requestWithProgress @WorkProgress @(Outcome Candidate) actor job
+    (defaultRequestOptions { requestLifetime = lifetime })
+  pure $ case admitted of
+    Left issue -> CandidateRequestRefused job actor issue
+    Right (reply, updates) -> CandidateRequested job actor reply updates
+
 -- The original admissions and the release of their shared captured context are
 -- independent evidence. A release refusal does not discard issued handles.
 data CandidateAdmissions = CandidateAdmissions
@@ -90,7 +110,7 @@ admitCandidatesWithLifetime lifetime model work = do
     Left issue -> pure (Left issue)
     Right context -> do
       idle <- mapM (spawn context) work
-      admitted <- mapM activate idle
+      admitted <- mapM (activateCandidate lifetime) idle
       released <- releaseCheckpoint context
       pure (Right (CandidateAdmissions admitted released))
   where
@@ -100,13 +120,6 @@ admitCandidatesWithLifetime lifetime model work = do
           { spawnInstructions = Just (taskContext task), spawnLabel = Just (taskName task)
           , spawnLifetime = lifetime })
       pure (task, ready)
-    activate (task, Left issue) = pure (CandidateSpawnRefused task issue)
-    activate (task, Right actor) = do
-      admitted <- requestWithProgress @WorkProgress @(Outcome Candidate) actor task
-        (defaultRequestOptions { requestLifetime = lifetime })
-      pure $ case admitted of
-        Left issue -> CandidateRequestRefused task actor issue
-        Right (reply, updates) -> CandidateRequested task actor reply updates
 
 -- Admission, terminal failure, and the authored Outcome remain distinct.
 -- Successful replies retain their original execution and worktree evidence.
