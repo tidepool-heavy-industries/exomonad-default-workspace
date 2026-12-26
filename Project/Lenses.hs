@@ -8,7 +8,7 @@
 -- | Read-only inspection in one ordered context lane. Only the fixed
 -- recipe constructors below select commands, even from Haskell.
 module Project.Lenses
-  ( Inspection(..), inspection, comparingFiles, inspectionWith, Views(..), Lookup(..), byFile, recallPage
+  ( Inspection(..), inspection, comparingFiles, inspectionWith, Views(..), Lookup(..), byFile, byRange, recallPage
   , Find(..), Search(..), Diff(..), Recipe, findFiles, searchText, gitDiff
   , arguments, inspect, execute, finish, relative
   , HistoryQuery(..), historyRecipe, recipeSlot
@@ -56,7 +56,7 @@ data Inspection mode = Inspection
   , git_diff :: mode :- Sync (Call Diff (Either Text Page))
   } deriving (Generic)
 
-data Views = SingleSlot | ByFile
+data Views = SingleSlot | ByFile | ByRange
 
 -- A caller can budget discovery separately from opening a citation or recall.
 data Lookup = Discovery Text | OpenSource Text | Recall deriving (Eq, Show)
@@ -78,14 +78,15 @@ inspectionWith view admit = Inspection
       "List tracked files. Optional glob like *.hs or src/**/*.rs. Default slot files." $
         \q@(Find mask _) -> discover ("find " <> fromMaybe "*" mask) (inspect (findFiles q))
   , search_text = presentWith (either id Slots.present) $ syncTool
-      "Search a regex pattern. Optional relative paths, globs like *.hs, context 0-10. With globs, paths are directories. Default slot search." $
+      "Search a regex pattern. Optional paths and globs are arrays, e.g. globs [\"*.hs\"]. With globs, paths are directories. Context 0-10. Default slot search." $
         \q@(Search regex roots masks _ _) ->
           discover (T.unwords ("search" : regex : concatMap (fromMaybe []) [roots,masks])) (inspect (searchText q))
   , browse = presentWith (either id Slots.present) $ syncTool
       ("Read path from firstLine (default 1) through lastLine (default 240 lines). Batch ranges in also. " <>
         case view of
           SingleSlot -> "Default slot source."
-          ByFile -> "Default slot per primary file. Name a slot to keep another range.") $
+          ByFile -> "Default slot per primary file. Name a slot to keep another range."
+          ByRange -> "Different starting lines stay open together. Give a slot to replace a named view.") $
         \q@(Browse.Request path _ _ _ _) -> gated (OpenSource (T.take 240 path)) (Browse.readPage (select q))
   , recall_page = recallWith (admit Recall)
   , git_diff = presentWith (either id Slots.present) $ syncTool
@@ -96,6 +97,7 @@ inspectionWith view admit = Inspection
     select = case view of
       SingleSlot -> id
       ByFile -> byFile
+      ByRange -> byRange
     discover labelText = gated (Discovery (T.take 240 labelText))
     gated :: Lookup -> Eff (ContextOrderedEffects effects) (Either Text a)
           -> Eff (ContextOrderedEffects effects) (Either Text a)
@@ -107,6 +109,13 @@ byFile :: Browse.Request -> Browse.Request
 byFile (Browse.Request file Nothing start end rest) =
   Browse.Request file (Just ("source/" <> file)) start end rest
 byFile request = request
+
+-- Compare nonadjacent ranges. A write still retires every observation of
+-- the same resolved file, independent of its display slot.
+byRange :: Browse.Request -> Browse.Request
+byRange (Browse.Request file Nothing start end rest) =
+  Browse.Request file (Just ("range/" <> file <> "/" <> T.pack (show (fromMaybe 1 start)))) start end rest
+byRange request = request
 
 -- Named slots always point back to this retrieval operation, including
 -- on readers that have no command tools.
