@@ -30,7 +30,7 @@ import Tidepool.Effects.Core
   ( ConversationRole (..), ConversationTurn (..), ConversationTurnState (..)
   , Reflect, ResultReference (..), TurnItem (..), inspectResult, reflect )
 
-data Signal = Reading | FailedIn (Maybe Text) | Polling Text | Chained | Changed [Text]
+data Signal = Inspecting | Reading | FailedIn (Maybe Text) | Polling Text | Chained | Changed [Text]
   deriving (Eq, Show)
 data Sample = Sample
   { source :: ResultReference, signal :: Signal
@@ -146,10 +146,20 @@ change _ _ _ = Nothing
 -- text is editable, including text that looks exactly like such an envelope.
 data Source m = Current | Historical (ResultReference -> m (Maybe Value))
 
+-- A round that also edits, coordinates or calls any other tool is not exploration.
+inspectionOnly :: [TurnItem] -> Bool
+inspectionOnly items = not (null tools) && all inspecting tools
+  where
+    tools = [name | TurnToolCall _ name _ <- items]
+    inspecting name = elem name ["find_files","search_text","git_diff","browse","recall_page"]
+
 -- Count rounds, not parallel calls. Mixed outcomes cannot establish a
 -- single episode. Using a slot ends a survey but cannot clear a failed job.
 observe :: Monad m => Source m -> Text -> [TurnItem] -> m Round
-observe mode key items = select <$> mapM readCall calls
+observe = observeFrom Nothing
+
+observeFrom :: Monad m => Maybe Sample -> Source m -> Text -> [TurnItem] -> m Round
+observeFrom current mode key items = select <$> mapM readCall calls
   where
     usedSlot = or [name == "browse" || name == "recall_page" | TurnToolCall _ name _ <- items]
     focused = or [True | TurnToolCall _ "bash" args <- items
@@ -159,22 +169,30 @@ observe mode key items = select <$> mapM readCall calls
     parser "write_stdin" = Just poll
     parser "edit" = Just change
     parser "write" = Just change
+    parser _ | exploring = Just (\ref _ _ -> Just (Hit (Sample ref Inspecting "" "" "" Nothing)))
     parser _ = Nothing
+    exploring = inspectionOnly items && maybe True ((== Inspecting) . signal) current
     prose = T.intercalate "\n" [s | TurnMessage RoleAssistant s <- items]
     readCall (k, args, parse) = case ([() | TurnToolCall c _ _ <- items, k == c],
                                [out | TurnToolResult c out <- items, k == c]) of
-      ([_], [out]) | Right value@(Object envelope) <- eitherDecodeValue out -> do
+      ([_], [out]) -> do
         let matches ref = resultRequest ref == key && resultCall ref == k
+            retained fetch ref = do
+              stored <- fetch ref
+              pure $ do
+                (actual, item) <- stored >>= Receipt.committed
+                guard (actual == ref)
+                pure (actual, item)
         original <- case mode of
-          Current -> pure (Receipt.committed value)
+          Current -> pure (decode out >>= Receipt.committed)
           Historical fetch
-            | Just v <- Map.lookup "resultRef" envelope
-            , Success ref <- fromJSON v, matches ref -> do
-                retained <- fetch ref
-                pure $ do
-                  (actual, item) <- retained >>= Receipt.committed
-                  guard (actual == ref)
-                  pure (actual, item)
+            -- Slot replacement can remove the projected resultRef. Look up the
+            -- reflected call on this actor and require the exact issued receipt.
+            | exploring, Just sample <- current ->
+                retained fetch ((source sample) { resultRequest = key, resultCall = k })
+            | Just (Object envelope) <- decode out
+            , Just v <- Map.lookup "resultRef" envelope
+            , Success ref <- fromJSON v, matches ref -> retained fetch ref
             | otherwise -> pure Nothing
         pure $ case original of
           Just (ref, item) | matches ref, Just r <- parse ref args item -> r
@@ -215,7 +233,7 @@ window fetch current turns = case break ((== resultRequest (source current)) . t
     readPrior _ [] = pure [Unknown | length turns >= depth]
     readPrior n (t:ts) = case turnState t of
       TurnCompleted _ -> do
-        prior <- observe (Historical fetch) (turnIdentity t) (turnItems t)
+        prior <- observeFrom (Just current) (Historical fetch) (turnIdentity t) (turnItems t)
         case prior of
           Hit s | signal s == signal current -> (prior :) <$> readPrior (n-1) ts
           _ -> pure [prior]

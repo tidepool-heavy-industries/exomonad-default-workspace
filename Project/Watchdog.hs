@@ -7,7 +7,7 @@
 module Project.Watchdog
   ( Rules, exactRule, fuzzyRule, watchWith, Action (..), Sample (..), Signal (..)
   , Timing (..), Evidence (..), codingRules, stayWithin, maskedExit, emptyPoll, openRequest, paging, guessing, blocked
-  , names, plan, Plan (..), Judgment (..), Skip (..), Decision (..)
+  , delegation, names, plan, Plan (..), Judgment (..), Skip (..), Decision (..)
   , question, decide, guidance, delivery
   ) where
 
@@ -79,6 +79,14 @@ valid rules@(Rules configured) = nub keys == keys && all wellFormed configured
 
 codingRules :: Rules
 codingRules = openRequest <> maskedExit <> emptyPoll <> paging <> guessing <> blocked
+
+-- Opt in only on the specialist that can coordinate this assignment.
+delegation :: Rules
+delegation = exactRule "delegation" Repeated detect
+  where
+    detect sample | Inspecting <- signal sample =
+      Just (Advise "Call coordinate with the assigned base and both regression goals.")
+    detect _ = Nothing
 
 openRequest, maskedExit, emptyPoll, paging, guessing, blocked :: Rules
 openRequest = Rules [OpenRequest]

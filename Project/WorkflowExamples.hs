@@ -8,7 +8,7 @@ module Project.WorkflowExamples
   ( PreparedCheckIssue (..), prepareFocused, awaitFocused
   , CandidateAdmission (..), CandidateAdmissions (..), CandidateSettlement (..)
   , CandidateObservation (..), CandidateRunReport (..)
-  , admitFreshCandidates, admitCandidates, awaitCandidates, nextCandidateEvent, scopedCandidates
+  , admitFreshCandidates, admitFreshUsing, admitCandidates, awaitCandidates, nextCandidateEvent, scopedCandidates
   ) where
 
 import Control.Monad.Freer (Eff, Member)
@@ -69,8 +69,16 @@ data CandidateAdmission
 admitFreshCandidates
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
   => Model modelFamily -> [(Workspace, Task)] -> Eff effects [CandidateAdmission]
-admitFreshCandidates model work = do
-  idle <- mapM (\(workspace, job) -> (,) job <$> spawnTask model workspace job) work
+admitFreshCandidates model = admitFreshUsing (spawnTask model)
+
+-- The caller selects the workbench. The same owner preserves assignment
+-- order, prepares every checkout and activates each accepted worker.
+admitFreshUsing
+  :: Member Replies effects
+  => (Workspace -> Task -> Eff effects (Either SpawnError AgentRef))
+  -> [(Workspace, Task)] -> Eff effects [CandidateAdmission]
+admitFreshUsing spawn work = do
+  idle <- mapM (\(workspace, job) -> (,) job <$> spawn workspace job) work
   mapM (activateCandidate ActorOwned) idle
 
 activateCandidate
