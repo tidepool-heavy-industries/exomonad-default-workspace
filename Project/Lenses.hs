@@ -7,7 +7,7 @@
 -- | Read-only inspection in one ordered context lane. Only the fixed
 -- recipe constructors below select commands, even from Haskell.
 module Project.Lenses
-  ( Inspection(..), inspection
+  ( Inspection(..), inspection, recallPage
   , Find(..), Search(..), Diff(..), Recipe, findFiles, searchText, gitDiff
   , arguments, inspect, execute, finish
   , HistoryQuery(..), historyRecipe, recipeSlot
@@ -68,15 +68,21 @@ inspection = Inspection
   , browse = presentWith (either id Slots.present) $ syncTool
       "Read path from firstLine (default 1) to lastLine (default 240 lines). Batch more ranges in also. Default slot source."
       Browse.readPage
-  , recall_page = presentWith (either id Slots.present) $ syncTool
-      "Retrieve one earlier page by marker. Optional entry is 1-based. Replaces the recall slot. Use git_log or line_history to compare many commits." $
-      \request -> do
-        historical <- raiseContextOrdered (Slots.recall request)
-        traverse (Slots.single "inspection" "recall" "recall" []) historical
+  , recall_page = recallPage
   , git_diff = presentWith (either id Slots.present) $ syncTool
       "Compare a full 40-hex base commit to HEAD. Excludes uncommitted edits. Optional literal relative paths. Default slot diff."
       (inspect . gitDiff)
   }
+
+-- Named slots always point back to this retrieval operation, including
+-- on readers that have no command tools.
+recallPage :: Member Reflect effects
+           => AsServerT (Eff effects) :- Sync (Call Slots.Recall (Either Text Page))
+recallPage = presentWith (either id Slots.present) $ syncTool
+  "Retrieve one earlier page by marker. Optional entry is 1-based. Replaces the recall slot." $
+  \request -> do
+    historical <- raiseContextOrdered (Slots.recall request)
+    traverse (Slots.single "inspection" "recall" "recall" []) historical
 
 -- Keep the exact argv with each successful observation for historical recall.
 inspect :: (Member Commands effects, Member Watches effects)
