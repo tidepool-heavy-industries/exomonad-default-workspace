@@ -3,7 +3,7 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Pure checks run in the same notebook as the installed coding spec.
-module Project.FileChecks (checks, hostedChecks) where
+module Project.FileChecks (checks, hostedChecks, envelope, item) where
 
 import qualified Project.WorkspaceSpec as Installed
 import Data.Either (isLeft)
