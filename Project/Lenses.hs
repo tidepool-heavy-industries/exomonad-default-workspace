@@ -52,7 +52,7 @@ data Inspection mode = Inspection
   { find_files :: mode :- Sync (Call Find (Either Text Page))
   , search_text :: mode :- Sync (Call Search (Either Text Page))
   , browse :: mode :- Sync (Call Browse.Request (Either Text Browse.Page))
-  , recall_page :: mode :- Sync (Call Slots.Recall (Either Text Page))
+  , recall_page :: mode :- Sync (Call Slots.Recall (Either Text Text))
   , git_diff :: mode :- Sync (Call Diff (Either Text Page))
   } deriving (Generic)
 
@@ -117,19 +117,17 @@ byRange (Browse.Request file Nothing start end rest) =
   Browse.Request file (Just ("range/" <> file <> "/" <> T.pack (show (fromMaybe 1 start)))) start end rest
 byRange request = request
 
--- Named slots always point back to this retrieval operation, including
--- on readers that have no command tools.
+-- Recall returns historical text. Making the result another slot would
+-- displace the last recall and mint an endless chain of recall markers.
 recallPage :: Member Reflect effects
-           => AsServerT (Eff effects) :- Sync (Call Slots.Recall (Either Text Page))
+           => AsServerT (Eff effects) :- Sync (Call Slots.Recall (Either Text Text))
 recallPage = recallWith (pure (Right ()))
 
 recallWith :: Member Reflect effects => Eff effects (Either Text ())
-           -> AsServerT (Eff effects) :- Sync (Call Slots.Recall (Either Text Page))
-recallWith admit = presentWith (either id Slots.present) $ syncTool
-  "Retrieve one earlier page by marker. Optional entry is 1-based. Replaces the recall slot." $
-  \request -> do
-    historical <- raiseContextOrdered (admit >>= either (pure . Left) (const (Slots.recall request)))
-    traverse (Slots.single "inspection" "recall" "recall" []) historical
+           -> AsServerT (Eff effects) :- Sync (Call Slots.Recall (Either Text Text))
+recallWith admit = presentWith (either id id) $ syncTool
+  "Recover historical text from a marker. Omit entry for the whole batch or select a 1-based entry. Browse current source to cite it." $
+  \request -> raiseContextOrdered (admit >>= either (pure . Left) (const (Slots.recall request)))
 
 -- Keep the exact argv with each successful observation for historical recall.
 inspect :: (Member Commands effects, Member Watches effects)
