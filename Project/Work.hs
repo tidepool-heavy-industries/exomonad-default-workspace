@@ -12,7 +12,7 @@
 module Project.Work
   ( task, projectPrompt, taskContext, reviewContext, decisionContext
   , withDecision, updateDecision, designQuestion, raiseQuestion, resolveQuestion
-  , WorkspaceEffects, workspaceAgentSpec, WorkAdmissionError (..)
+  , WorkspaceEffects, workspaceAgentSpec, CodingEffects, coderSpec, WorkAdmissionError (..)
   , spawnTask, implement, reviewCandidate, reviewCommit, requestReview, repair
   , candidateAtSubmission, reviewCandidateAtSubmission, admitReviewedCheckpoint
   , requestIncorporation, consultDesign, unownedPaths
@@ -22,6 +22,7 @@ import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Tidepool.Actors.Exomonad
+import Tidepool.Effects.Authored (FsRead, FsWrite)
 import Tidepool.Effects.Core
   ( Actor, ActorContext, AgentLaunch, AgentInspection, AgentControl, Commands
   , BoundWorktree, WorktreeRegistry, WorktreeAllocation, WorktreeIntegration
@@ -47,6 +48,13 @@ type WorkspaceEffects =
 
 workspaceAgentSpec :: AgentSpec (Tools.WorkspaceTools WorkspaceEffects) WorkspaceEffects
 workspaceAgentSpec = Installed.agentSpec
+
+-- Only assigned coders need file tools. Reviewer and specialist specs still
+-- instantiate the ordinary workspace row.
+type CodingEffects = FsRead ': FsWrite ': WorkspaceEffects
+
+coderSpec :: AgentSpec (Tools.CodingTools CodingEffects) CodingEffects
+coderSpec = Tools.withFileTools Installed.agentSpec
 
 -- Admission failure retains a successfully spawned idle actor when only its
 -- request was refused. Execution and authored Outcome errors remain separate.
@@ -127,7 +135,7 @@ spawnTask
   => Model modelFamily -> Workspace -> Task -> Eff effects (Either SpawnError AgentRef)
 spawnTask model workspace work =
   spawnSubagent (FreshCtx (taskContext work)) workspace
-    ((defaultSpawnOptions model workspaceAgentSpec)
+    ((defaultSpawnOptions model coderSpec)
       { spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just (taskName work) })
 
 implement

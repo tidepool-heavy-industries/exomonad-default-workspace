@@ -17,7 +17,7 @@ import Tidepool.Effects.Core (Commands)
 import Tidepool.Model (Model, KnownFamily, ForkAgent, SpawnAgent)
 import Tidepool.Actors.Exomonad
 import Exomonad.Contrib.Types
-import Project.Work (workspaceAgentSpec, spawnTask, taskContext)
+import Project.Work (coderSpec, spawnTask, taskContext)
 import Exomonad.Contrib.PrepareContinue
 import Project.TestEvidence
 
@@ -116,7 +116,7 @@ admitCandidatesWithLifetime lifetime model work = do
   where
     spawn context (workspace, task) = do
       ready <- spawnSubagent (ForkCtx context) workspace
-        ((defaultSpawnOptions model workspaceAgentSpec)
+        ((defaultSpawnOptions model coderSpec)
           { spawnInstructions = Just (taskContext task), spawnLabel = Just (taskName task)
           , spawnLifetime = lifetime })
       pure (task, ready)
