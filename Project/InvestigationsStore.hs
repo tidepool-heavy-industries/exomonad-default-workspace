@@ -9,11 +9,12 @@ module Project.InvestigationsStore
   ( Mode (..), Phase (..), Cleanup (..), Stage (..), Assignment (..)
   , Snapshot (..), Finding (..), Command (..), Output (..), Exit (..)
   , Failure (..), Publication, Recovery (..), create, checkpoint, saved, recover
-  , startup, summary, DiscardIssue (..), discardSaved
+  , startup, recoveryReminder, reminder, summary, DiscardIssue (..), discardSaved
   , active, interrupt, tombstone, validKey, decodeSnapshot, document
   ) where
 
 import Control.Monad.Freer (Eff, Member)
+import Data.List (partition)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -160,26 +161,72 @@ checkpoint ref snap = publication <$> File.replaceFile ref (encodeValue (documen
 
 -- | Read the last published state without touching the active controller.
 saved :: Member FsRead e => Eff e [Recovery]
-saved = readSnapshots (\_ -> pure . Saved)
+saved = map snd <$> readSnapshots (\_ -> pure . Saved)
 
--- | Call from the sole workspace owner's fresh initialContext, before any
--- investigation is launched. A reload or ordinary status read must use saved.
+-- | Only the sole owner at fresh startup or authenticated recovery can decide
+-- that the previous controllers have ended. Reload and status use 'saved'.
 recover :: (Member FsRead e, Member FsWrite e) => Eff e [Recovery]
-recover = readSnapshots $ \ref snap -> if not (active snap) then pure (Saved snap) else do
-  let ended = interrupt snap
-  result <- checkpoint ref ended
-  pure (either (NotUpdated ended) (const (Saved ended)) result)
+recover = map snd <$> readSnapshots reconcile
 
+reconcile :: Member FsWrite e => File.FileReference -> Snapshot -> Eff e Recovery
+reconcile ref snap
+  | not (active snap) = pure (Saved snap)
+  | otherwise = do
+      let ended = interrupt snap
+      result <- checkpoint ref ended
+      pure (either (NotUpdated ended) (const (Saved ended)) result)
+
+-- The prior phase comes from the exact version used for the conditional write.
 readSnapshots :: Member FsRead e
-              => (File.FileReference -> Snapshot -> Eff e Recovery) -> Eff e [Recovery]
+              => (File.FileReference -> Snapshot -> Eff e Recovery)
+              -> Eff e [(Maybe Phase, Recovery)]
 readSnapshots inspect = do
   names <- listDirectory directory
   case names of
     Left (FsNotFound _) -> pure []
-    Left issue -> pure [Unreadable directory (Storage issue)]
+    Left issue -> pure [(Nothing, Unreadable directory (Storage issue))]
     Right files -> mapM readOne [name | file <- files, Just name <- [T.stripSuffix ".json" file]]
   where
-    readOne name = readEntry name >>= either (pure . Unreadable name) (uncurry inspect)
+    readOne name = readEntry name >>= either
+      (\issue -> pure (Nothing, Unreadable name issue))
+      (\(ref, snap) -> (,) (Just (phase snap)) <$> inspect ref snap)
+
+-- | A one-shot tail note for an existing conversation. No question, finding
+-- body, file diagnostic or untrusted path is interpolated into a reminder.
+recoveryReminder :: (Member FsRead e, Member FsWrite e) => Eff e (Maybe Text)
+recoveryReminder = reminder <$> readSnapshots reconcile
+
+reminder :: [(Maybe Phase, Recovery)] -> Maybe Text
+reminder records = case messages of
+  [] -> Nothing
+  _ -> Just (fit 0 messages <> footer)
+  where
+    (recent, earlier) = partition (\(p, _) -> p == Just Running || p == Just Stopping) records
+    messages = [line | (before, record) <- recent <> earlier, Just line <- [describe before record]]
+    describe _ (Unreadable name _) = Just (safe name <> " unreadable, check the saved file")
+    describe before (NotUpdated snap _) = Just
+      (report before snap <> ", interruption save unconfirmed")
+    describe before (Saved snap)
+      | phase snap == Interrupted || cleanup snap /= Released = Just (report before snap)
+      | otherwise = Nothing
+    safe name | validKey name = name
+              | otherwise = "Investigation"
+    report before snap = safe (key snap) <> " " <> transition before (phase snap)
+      <> ", " <> number (length (findings snap)) <> " verified findings retained"
+      <> ", cleanup " <> case cleanup snap of
+        Incomplete issues -> "Incomplete (" <> number (length issues) <> " flags)"
+        other -> T.pack (show other)
+    transition (Just old) new | old /= new = T.pack (show old) <> " -> " <> T.pack (show new)
+    transition _ new = T.pack (show new)
+    number = T.pack . show
+    footer = "Old worker and command handles ended with the previous host. Check I.saved before resuming. I.harvest needs a live handle."
+    -- Valid keys and fixed text are ASCII. Reserve space for the omission
+    -- count and the footer inside the 960-byte authored recovery body.
+    fit _ [] = ""
+    fit used remaining@(line:rest)
+      | next + T.length footer + 48 <= 960 = line <> "\n" <> fit next rest
+      | otherwise = number (length remaining) <> " more records in I.saved.\n"
+      where next = used + T.length line + 1
 
 readEntry :: Member FsRead e => Text -> Eff e (Either Failure (File.FileReference, Snapshot))
 readEntry name

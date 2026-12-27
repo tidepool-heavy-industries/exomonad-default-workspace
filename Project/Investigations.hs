@@ -1,5 +1,6 @@
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -11,7 +12,8 @@
 -- | A record actor owns one investigation or one command. The caller retains
 -- its control handle. Workers receive only a route for submitting evidence.
 module Project.Investigations
-  ( Worker, math, files, Handle, start, startWith, background, backgroundWith
+  ( Worker, witnessWorker, witnessWorkerWith, witnessTools, math, files
+  , Handle, start, startWith, background, backgroundWith
   , status, list, harvest, stop, discard, close
   , Status (..), Admission (..), Receipt (..), Ticket, Proposal, Result (..)
   , propose, proposal, complete, decodeFinding, spawnDisposition
@@ -28,6 +30,7 @@ import qualified Data.Text as T
 import Data.Void (absurd)
 import GHC.Generics (Generic)
 import Project.InvestigationsStore
+import qualified Project.Jig as Jig
 import qualified Tidepool.Actor as Actor
 import qualified Tidepool.Actor.Record as R
 import Tidepool.Actors.Exomonad
@@ -40,7 +43,7 @@ import Tidepool.Actors.Exomonad
   , WorktreeEvidence (..), StopOutcome (..), stopAgent, CancelRequestOutcome (..), cancelRequest
   , KnownEffects (knownEffects), Subset, KnownFamily, Model, allowSpawnAgent, modelPermissions )
 import Tidepool.Aeson (FromJSON, ToJSON, Value, fromJSON, resultToEither, toJSON)
-import Tidepool.Agent.Contract (AgentSpec, KnownToolEffects, ConcurrentEffects, HasInstalledAgentApi)
+import qualified Tidepool.Agent.Contract as A
 import Tidepool.Agent.Reply
   ( RequestScope (..), currentRequest, attemptReply, replyRequestId, requestIdNumber )
 import qualified Tidepool.Command as Cmd
@@ -73,8 +76,8 @@ propose input = do
   scope <- currentRequest @Ticket @Result
   case scope of
     RequestUnavailable why -> pure (Left (shown why))
-    RequestActive target (Ticket _ submit) ->
-      R.call submit (requestIdNumber (replyRequestId target), proposal input)
+    RequestActive target (Ticket _ endpoint) ->
+      R.call endpoint (requestIdNumber (replyRequestId target), proposal input)
 
 complete :: Member Replies e => Maybe Text -> Eff e Text
 complete issue = do
@@ -104,27 +107,60 @@ type WorkerEffects modelFamily =
     ': FsRead ': Reflect ': Base
 
 type Spec tools e =
-  (HasInstalledAgentApi tools e, KnownEffects e, KnownToolEffects e, ConcurrentEffects e)
+  (A.HasInstalledAgentApi tools e, KnownEffects e, A.KnownToolEffects e, A.ConcurrentEffects e)
 
 data Worker modelFamily = Worker
   { prompt :: Text, source :: Maybe GitOid, model :: Model modelFamily
   , launch :: Handler (WorkerEffects modelFamily) (Either SpawnError AgentRef)
   , verify :: Verify }
 
+data Finish = Finish { blocker :: Maybe Text } deriving (Generic, FromJSON, A.JsonSchema)
+
+data WitnessTools w extra mode = WitnessTools
+  { companion :: extra mode
+  , submit :: mode A.:- Jig.ProgressTool w
+  , finish :: mode A.:- Jig.SettlementTool Finish
+  } deriving Generic
+
+-- | Add the same witness protocol to a custom spec, including a file reader.
+-- The controller verifies each submission before acknowledging it.
+witnessTools :: forall w extra e. (ToJSON w, Member Replies e, Member Actor e)
+             => extra (A.AsServerT (Eff e)) -> Text -> WitnessTools w extra (A.AsServerT (Eff e))
+witnessTools tools description = WitnessTools
+  { companion = tools
+  , submit = A.presentWith (either id (const "Verified and saved.")) $
+      A.syncTool description propose
+  , finish = A.presentWith id $ A.syncTool
+      "Send {} after a verified submission. Otherwise explain the blocker." (complete . blocker)
+  }
+
+-- | Supply the model, description of the submit tool, question and pure verifier.
+witnessWorker :: forall w f. (KnownFamily f, FromJSON w, ToJSON w, A.JsonSchema w)
+              => Model f -> Text -> Text -> (w -> Either Text Text) -> Worker f
+witnessWorker selection = witnessWorkerWith selection A.NoTools
+
+-- | Splice additional math tools alongside submit and finish.
+witnessWorkerWith :: forall w f extra.
+  (KnownFamily f, FromJSON w, ToJSON w, A.JsonSchema w, A.HasInstalledAgentApi extra Jig.MathEffects)
+  => Model f -> extra (A.AsServerT (Eff Jig.MathEffects))
+  -> Text -> Text -> (w -> Either Text Text) -> Worker f
+witnessWorkerWith selection tools description =
+  math selection (Jig.mathSpec (witnessTools @w tools description))
+
 math :: (KnownFamily modelFamily, Spec tools e, Subset e '[Replies, Actor, Reflect], FromJSON a, ToJSON a)
-     => Model modelFamily -> AgentSpec tools e -> Text -> (a -> Either Text Text) -> Worker modelFamily
+     => Model modelFamily -> A.AgentSpec tools e -> Text -> (a -> Either Text Text) -> Worker modelFamily
 math selection spec questionText =
   plan selection spec questionText Nothing
 
 -- | Only an exact commit is admitted. The managed fork starts from tracked
 -- content, with no working-copy changes or private state directory.
 files :: (KnownFamily modelFamily, Spec tools e, Subset e '[Replies, Actor, Reflect, FsRead], FromJSON a, ToJSON a)
-      => Model modelFamily -> AgentSpec tools e -> GitOid -> Text -> (a -> Either Text Text) -> Worker modelFamily
+      => Model modelFamily -> A.AgentSpec tools e -> GitOid -> Text -> (a -> Either Text Text) -> Worker modelFamily
 files selection spec selected questionText =
   plan selection spec questionText (Just selected)
 
 plan :: (KnownFamily modelFamily, Spec tools e, FromJSON a, ToJSON a)
-     => Model modelFamily -> AgentSpec tools e -> Text -> Maybe GitOid
+     => Model modelFamily -> A.AgentSpec tools e -> Text -> Maybe GitOid
      -> (a -> Either Text Text) -> Worker modelFamily
 plan selection spec questionText seed check = Worker questionText seed selection
   (spawnSubagent (FreshCtx questionText) workspace (defaultSpawnOptions selection spec))
@@ -317,9 +353,9 @@ commit next = do
   R.put updated { view = now { notices = sent } }
 
 settle :: State -> State
-settle state = withSnapshot finish state
+settle state = withSnapshot settleSnapshot state
   where
-    finish snap
+    settleSnapshot snap
       | not (active snap) = snap
       | not (null (workers state) && null (retiring state)) || job state /= Nothing
         || any ((== Queued) . stage) (assignments snap) = case cleanupIssues state of
@@ -360,7 +396,7 @@ spawnDisposition issue = case issue of
 -- Start one idle agent per mailbox input. Request submission and event
 -- attachment do not wait for the worker to execute a model round.
 activate :: KnownFamily modelFamily => [Worker modelFamily] -> Submit -> Handler (WorkerEffects modelFamily) ()
-activate plans submit = do
+activate plans endpoint = do
   state <- R.get
   let snap = current state
       next = length (takeWhile ((/= Queued) . stage) (assignments snap))
@@ -384,7 +420,7 @@ activate plans submit = do
           if not (matchingFork w child) then refuse "Worker checkout differs from requested source." state
             else do
               submitted <- requestWithProgress @Proposal @Result child
-                (Ticket (prompt w) submit) defaultRequestOptions
+                (Ticket (prompt w) endpoint) defaultRequestOptions
               case submitted of
                 Left issue -> refuse (shown issue) (record (RequestRefusal (agentIdentity child) issue) state)
                 Right (pending, changes) -> do
@@ -407,7 +443,7 @@ activate plans submit = do
       commit after
       unless (null rest) $ do
         self <- R.self @Controller
-        R.send (begin self) submit
+        R.send (begin self) endpoint
     _ -> pure ()
   where
     assign child req disposition = withSnapshot $ \snap ->

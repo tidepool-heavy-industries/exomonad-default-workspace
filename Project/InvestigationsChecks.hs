@@ -1,25 +1,31 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TypeApplications #-}
+{-# LANGUAGE TypeOperators #-}
 
 -- | Model-free recipes. Each worker activation remains open until the
 -- controlled reply or Stop, so reads exercise a genuinely unfinished request.
 module Project.InvestigationsChecks
-  ( commands, agents, authority, restart, checks, pureChecks
+  ( commands, agents, authority, witness, restart, checks, pureChecks
+  , withCalculator, invoke
   , demoSpec, fileSpec, released, withExtraField, canonical, launchChecks ) where
 
 import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (isLeft)
+import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import qualified Data.Text as T
+import GHC.Generics (Generic)
 import qualified Project.Investigations as I
 import qualified Project.InvestigationsExamples as E
 import qualified Project.InvestigationsStore as S
+import qualified Project.Jig as Jig
 import qualified Tidepool.Agent.Contract as A
 import Tidepool.Actors.Exomonad
-  ( Actor, Replies, AgentRef, agentIdentity, StopOutcome (..)
+  ( Actor, Replies, AgentRef, agentIdentity, StopOutcome (..), Model, KnownFamily
   , SpawnError (..), SpawnRetainedResources (..), SpawnCleanup (..) )
 import Tidepool.Aeson (Value (..), object, (.=), toJSON)
 import qualified Tidepool.Check as C
@@ -34,6 +40,44 @@ demoSpec = A.defaultConcurrentWorkbenchSpec
 type FileEffects = '[Replies, Actor, FsRead]
 fileSpec :: A.AgentSpec (A.ConcurrentHaskellTools FileEffects) FileEffects
 fileSpec = A.defaultConcurrentWorkbenchSpec
+
+-- Only the recipe needs a sync cell to drive the compiled tools without a model.
+data Calculator mode = Calculator
+  { haskell :: mode A.:- A.Sync (A.HaskellCell Jig.MathEffects)
+  , total :: mode A.:- Jig.Slotted E.Change Integer
+  } deriving Generic
+
+calculator :: Calculator (A.AsServerT (Eff Jig.MathEffects))
+calculator = Calculator
+  { haskell = A.haskellSync (A.haskellTools @Jig.MathEffects)
+  , total = Jig.slottedTool "change" "Total the coins." $ \(E.Change q d) ->
+      let cents = 25 * toInteger q + 10 * toInteger d
+      in pure (Right (Jig.Observation "last" "coins" cents (T.pack (show cents)))) }
+
+description :: Text
+description = "Submit the counts of quarters and dimes."
+
+withCalculator :: KnownFamily f => Model f -> I.Worker f
+withCalculator selection = I.witnessWorkerWith selection calculator description
+  "Use total to make 95 cents. Submit the counts, then finish." (E.verifyChange 95)
+
+invoke :: Text -> Value -> Eff (A.ContextOrderedEffects Jig.MathEffects) Text
+invoke name input = case A.compileInstalledTools (A.specTools spec) of
+  Left issue -> error (show issue)
+  Right tools -> either (error . show) A.dispatchPresentation <$> A.dispatch tools name input
+  where spec = Jig.mathSpec (I.witnessTools @E.Change calculator description)
+
+witnessSurface :: Bool
+witnessSurface = case A.compileInstalledTools (A.specTools spec) of
+  Right tools -> case A.declarations tools of
+    declared@[_, submit, _] ->
+      map A.dtdName declared == ["recall_page", "submit", "finish"]
+        && all (\d -> A.dtdImplementation d == A.ResidentHandler && A.dtdSchedule d == A.ContextOrdered) declared
+        && A.dtdDescription submit == description
+        && A.dtdInputSchema submit == A.jsonSchema (Proxy @E.Change)
+    _ -> False
+  Left _ -> False
+  where spec = Jig.mathSpec (I.witnessTools @E.Change A.NoTools description)
 
 released :: Int -> I.Status -> Bool
 released count state = I.cleanup (I.snapshot state) == I.Released
@@ -63,6 +107,30 @@ pureChecks =
   , ("stopping is not release", I.phase interruptedStop == I.Interrupted
       && I.cleanup interruptedStop /= I.Released)
   , ("repeated recovery is stable", S.interrupt interrupted == interrupted)
+  , ("settled work needs no reminder", S.reminder [(Just I.Blocked, I.Saved command)] == Nothing)
+  , ("recovery shows current transition and retained count without payload",
+      case S.reminder [(Just I.Running, I.Saved interrupted)] of
+        Just text -> all (`T.isInfixOf` text)
+          ["sample Running -> Interrupted", "1 verified", "cleanup Incomplete", "I.saved"]
+          && not (T.isInfixOf (I.statement finding) text)
+        _ -> False)
+  , ("older interruptions are distinct from fresh ones",
+      maybe False (not . T.isInfixOf " -> ") (S.reminder [(Just I.Interrupted, I.Saved interrupted)]))
+  , ("unconfirmed writes and unreadable records are explicit",
+      let bad = "</system-reminder>"
+          records = [(Nothing, I.Unreadable bad (I.InvalidKey bad))
+                    ,(Just I.Stopping, I.NotUpdated interruptedStop (I.InvalidKey bad))]
+      in case S.reminder records of
+        Just text -> T.isInfixOf "unreadable" text && T.isInfixOf "save unconfirmed" text
+          && not (T.isInfixOf bad text)
+        _ -> False)
+  , ("long histories prioritize new interruptions and fit the recovery body",
+      let item = I.Saved interrupted { I.key = T.replicate 250 "a" }
+          many = replicate 100 (Just I.Interrupted, item) <> [(Just I.Stopping, I.Saved interruptedStop)]
+      in case S.reminder many of
+        Just text -> T.length text <= 960 && T.isPrefixOf "sample Stopping -> Interrupted" text
+          && T.isInfixOf "more records" text
+        _ -> False)
   , ("preserve terminal and incomplete cleanup", S.interrupt finished == finished)
   , ("discard erases user payloads", I.phase empty == I.Discarded && null (I.findings empty)
       && null (I.assignments empty) && null (I.blockers empty) && I.command empty == Nothing
@@ -87,6 +155,7 @@ pureChecks =
       [E.Change (-1) 12, E.Change 1 6, E.Change maxBound maxBound])
   , ("untyped claims are not counts", isLeft (I.decodeFinding finding {I.evidence = String "95"}
       :: Either Text E.Change))
+  , ("default witness tools expose only recall, typed submit and finish", witnessSurface)
   ]
   where
     finding = I.Finding (3, 2) 9 "3 quarters and 2 dimes make 95 cents." (toJSON (E.Change 3 2))
@@ -102,7 +171,7 @@ pureChecks =
     roundTrip snap = S.decodeSnapshot (I.key snap) (S.document snap) == Right snap
 
 checks :: Member C.RecipeCheck e => Eff e ()
-checks = commands >> agents >> authority >> restart
+checks = commands >> agents >> authority >> witness >> restart
 
 imports :: Member C.RecipeCheck e => C.CheckActor -> Eff e ()
 imports actor = void $ C.turn actor $ T.unlines
@@ -115,7 +184,7 @@ commands :: Member C.RecipeCheck e => Eff e ()
 commands = do
   owner <- C.root
   imports owner
-  C.assertCell owner "investigation evidence and snapshot checks" "length IC.pureChecks == 16 && all snd IC.pureChecks"
+  C.assertCell owner "investigation evidence and snapshot checks" "length IC.pureChecks == 22 && all snd IC.pureChecks"
   C.assertCell owner "the launch cause leads the notice and confirmed cleanup needs no second stop"
     "IC.launchChecks me"
   void $ C.turn owner $ T.unlines
@@ -240,6 +309,30 @@ authority = do
     "\\s -> I.phase (I.snapshot s) == I.Stopped && IC.released 1 s"
     "I.status coins"
   void $ C.turn owner "Right _ <- I.close coins"
+
+witness :: Member C.RecipeCheck e => Eff e ()
+witness = do
+  owner <- C.root
+  imports owner
+  void $ C.turn owner "Right counted <- I.start me \"counted\" [IC.withCalculator currentModel]"
+  child <- C.checkActor <$> C.activation
+  imports child
+  void $ C.turn child $ T.unlines
+    [ "import Tidepool.Aeson (object, toJSON)"
+    , "amount <- IC.invoke \"total\" (toJSON (IE.Change 1 6))"
+    , "refusal <- IC.invoke \"submit\" (toJSON (IE.Change 1 6))"
+    , "accepted <- IC.invoke \"submit\" (toJSON (IE.Change 1 7))"
+    ]
+  C.assertCell child "the calculator, refused attempt and retry share one open request"
+    "amount == \"85\" && IE.verifyChange 95 (IE.Change 1 6) == Left refusal && accepted == \"Verified and saved.\""
+  void $ C.turn owner "beforeFinish <- I.status counted"
+  C.assertCell owner "only the corrected witness is saved before finish"
+    "I.phase (I.snapshot beforeFinish) == I.Running && IC.canonical beforeFinish"
+  void $ C.turn child "IC.invoke \"finish\" (object [])"
+  C.awaitCellBy owner "finish settles the verified request and retires the worker"
+    "\\s -> I.phase (I.snapshot s) == I.Completed && IC.canonical s && IC.released 1 s"
+    "I.status counted"
+  void $ C.turn owner "Right _ <- I.close counted"
 
 restart :: Member C.RecipeCheck e => Eff e ()
 restart = do
