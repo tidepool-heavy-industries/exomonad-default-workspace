@@ -18,16 +18,13 @@
 -- snapshot. Only @I.discard coins@ explicitly forgets the live findings.
 module Project.InvestigationsExamples (coins, Change (..), verifyChange) where
 
-import Data.Text (Text)
 import qualified Data.Text as T
-import GHC.Generics (Generic)
 import qualified Project.Investigations as I
-import Tidepool.Aeson (FromJSON, ToJSON)
-import qualified Tidepool.Agent.Contract as A
+import qualified Project.Jig as Jig
 import Tidepool.Actors.Exomonad (KnownFamily, Model)
 
 data Change = Change { quarters :: Int, dimes :: Int }
-  deriving (Eq, Show, Generic, FromJSON, ToJSON, A.JsonSchema)
+  deriving (Eq, Show, Jig.Generic, Jig.FromJSON, Jig.ToJSON, Jig.JsonSchema)
 
 coins :: KnownFamily modelFamily => Model modelFamily -> Int -> I.Worker modelFamily
 coins model cents = I.witnessWorker model
@@ -35,7 +32,7 @@ coins model cents = I.witnessWorker model
   ("Make " <> T.pack (show cents) <> " cents using quarters and dimes. Use submit, then finish.")
   (verifyChange cents)
 
-verifyChange :: Int -> Change -> Either Text Text
+verifyChange :: Int -> Change -> Either Jig.Text Jig.Text
 verifyChange cents (Change q d)
   | q >= 0 && d >= 0 && 25 * toInteger q + 10 * toInteger d == toInteger cents =
       Right (T.pack (show q) <> " quarters and " <> T.pack (show d) <> " dimes make "

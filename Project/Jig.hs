@@ -9,6 +9,7 @@
 -- concrete at currentRequest, request, R.start and R.settlement in the cell.
 module Project.Jig
   ( flashHigh, flashHighAt, nestedOptions
+  , Text, Generic, FromJSON, ToJSON, JsonSchema
   , MathEffects, MathTools, mathSpec, InvestigatorEffects, InvestigatorTools, investigatorSpec
   , ProgressTool, progressTool, SettlementTool, settlementTool
   , Slotted, Observation (..), slottedTool, foldBranch
@@ -27,9 +28,10 @@ import qualified Project.Slots as Slots
 import qualified Tidepool.Actor.Record as R
 import Tidepool.Actors.Exomonad
   ( Actor, AgentLaunch, SpawnOptions, defaultSpawnOptions, spawnPermissions )
+import Tidepool.Aeson (ToJSON)
 import Tidepool.Aeson.FromJSON (FromJSON, Result (..), fromJSON)
 import Tidepool.Agent.Contract
-  ( AgentSpec (..), AsServerT, type (:-), Sync, Call, ContextOrderedEffects
+  ( AgentSpec (..), AsServerT, type (:-), Sync, Call, ContextOrderedEffects, JsonSchema
   , defaultSpec, presentWith, syncTool )
 import Tidepool.Agent.Reply (Replies, RequestScope (..))
 import Tidepool.Effects.Authored (FsRead)

@@ -202,7 +202,11 @@ reminder records = case messages of
   _ -> Just (fit 0 messages <> footer)
   where
     (recent, earlier) = partition (\(p, _) -> p == Just Running || p == Just Stopping) records
-    messages = [line | (before, record) <- recent <> earlier, Just line <- [describe before record]]
+    messages = [(line, record) | (before, record) <- recent <> earlier, Just line <- [describe before record]]
+    interrupted (Saved snap) = phase snap == Interrupted
+    interrupted _ = False
+    unconfirmed (NotUpdated _ _) = True
+    unconfirmed _ = False
     describe _ (Unreadable name _) = Just (safe name <> " unreadable, check the saved file")
     describe before (NotUpdated snap _) = Just
       (report before snap <> ", interruption save unconfirmed")
@@ -220,12 +224,15 @@ reminder records = case messages of
     transition _ new = T.pack (show new)
     number = T.pack . show
     footer = "Old worker and command handles ended with the previous host. Check I.saved before resuming. I.harvest needs a live handle."
-    -- Valid keys and fixed text are ASCII. Reserve space for the omission
-    -- count and the footer inside the 960-byte authored recovery body.
+    -- A second crash can turn a fresh interruption into an older record
+    -- before the first delivery. Count it even if only the overflow fits.
+    -- ASCII keys and fixed text, with room for three decimal Int counts.
     fit _ [] = ""
-    fit used remaining@(line:rest)
-      | next + T.length footer + 48 <= 960 = line <> "\n" <> fit next rest
-      | otherwise = number (length remaining) <> " more records in I.saved.\n"
+    fit used remaining@((line,_):rest)
+      | next + T.length footer + 128 <= 960 = line <> "\n" <> fit next rest
+      | otherwise = number (length remaining) <> " more records in I.saved ("
+          <> number (length (filter (interrupted . snd) remaining)) <> " interrupted on disk, "
+          <> number (length (filter (unconfirmed . snd) remaining)) <> " unconfirmed writes).\n"
       where next = used + T.length line + 1
 
 readEntry :: Member FsRead e => Text -> Eff e (Either Failure (File.FileReference, Snapshot))

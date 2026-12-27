@@ -131,6 +131,15 @@ pureChecks =
         Just text -> T.length text <= 960 && T.isPrefixOf "sample Stopping -> Interrupted" text
           && T.isInfixOf "more records" text
         _ -> False)
+  , ("another restart still accounts for interruptions beyond the visible rows",
+      let pending = I.Saved interrupted { I.key = T.replicate 250 "b" }
+          again = replicate 12 (Just I.Running, pending) <>
+            [(Just I.Interrupted, I.Saved interruptedStop)
+            ,(Just I.Running, I.NotUpdated interrupted (I.InvalidKey "failed"))]
+      in case S.reminder again of
+        Just text -> T.length text <= 960 && T.isInfixOf "11 interrupted on disk, 1 unconfirmed" text
+          && T.isInfixOf "more records" text
+        _ -> False)
   , ("preserve terminal and incomplete cleanup", S.interrupt finished == finished)
   , ("discard erases user payloads", I.phase empty == I.Discarded && null (I.findings empty)
       && null (I.assignments empty) && null (I.blockers empty) && I.command empty == Nothing
@@ -184,7 +193,7 @@ commands :: Member C.RecipeCheck e => Eff e ()
 commands = do
   owner <- C.root
   imports owner
-  C.assertCell owner "investigation evidence and snapshot checks" "length IC.pureChecks == 22 && all snd IC.pureChecks"
+  C.assertCell owner "investigation evidence and snapshot checks" "length IC.pureChecks == 23 && all snd IC.pureChecks"
   C.assertCell owner "the launch cause leads the notice and confirmed cleanup needs no second stop"
     "IC.launchChecks me"
   void $ C.turn owner $ T.unlines
