@@ -41,18 +41,18 @@ type FileEffects = '[Replies, Actor, FsRead]
 fileSpec :: A.AgentSpec (A.ConcurrentHaskellTools FileEffects) FileEffects
 fileSpec = A.defaultConcurrentWorkbenchSpec
 
--- Only the recipe needs a sync cell to drive the compiled tools without a model.
+-- A recipe cell can drive request progress, but it has no provider invocation
+-- to own context edits. The hosted Persona check exercises a slotted calculator.
 data Calculator mode = Calculator
   { haskell :: mode A.:- A.Sync (A.HaskellCell Jig.MathEffects)
-  , total :: mode A.:- Jig.Slotted E.Change Integer
+  , total :: mode A.:- A.Sync (A.Call E.Change Integer)
   } deriving Generic
 
 calculator :: Calculator (A.AsServerT (Eff Jig.MathEffects))
 calculator = Calculator
   { haskell = A.haskellSync (A.haskellTools @Jig.MathEffects)
-  , total = Jig.slottedTool "change" "Total the coins." $ \(E.Change q d) ->
-      let cents = 25 * toInteger q + 10 * toInteger d
-      in pure (Right (Jig.Observation "last" "coins" cents (T.pack (show cents)))) }
+  , total = A.presentWith (T.pack . show) $ A.syncTool "Total the coins." $ \(E.Change q d) ->
+      pure (25 * toInteger q + 10 * toInteger d) }
 
 description :: Text
 description = "Submit the counts of quarters and dimes."
