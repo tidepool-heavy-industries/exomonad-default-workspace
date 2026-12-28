@@ -66,17 +66,18 @@ These modules are workspace-specific examples, not functions exported by the
 shared agent-spec API. Read their source before adapting them; a tool's effect
 constraints and record type must match the effects its body uses.
 
-An after-tool hook observes a completed executed call. Compile, input-schema and
-other preexecution refusals do not invoke it. It does not present or rewrite
-that tool's result. `toolResultValue` is the semantic JSON result, while
-`toolResultOutput` is the selected text. The shipped spec does not install a
-blanket monitor.
-For a specific workflow, prefer an explicit bounded policy over source-identified
-episodes using [`Project.WorkflowReminders`](../../Project/WorkflowReminders.hs).
-Start with a small observable change and retain the original tool result and
-judgment. Use representative actual outcomes to refine the policy; a judgment
-does not establish acceptance or completion. Use a tool's typed seam for result
-presentation.
+An after-tool hook observes a completed executed call. Compile, input-schema
+and other preexecution refusals skip it. `toolResultValue` is the semantic JSON
+result and `toolResultOutput` is the presenter's selected text. Return
+`Annotated text` to add derived context beside the result. Return
+`Pruned text handle` to show a selection and preserve the complete result for
+`inspectResult`. Use the exact handle from that call's `toolResultHandle`.
+Without one, choose `Annotated` or `NoAnnotation`.
+A tool's `presentWith` still owns its initial presentation.
+For a specific workflow, use an explicit bounded policy over source-identified
+episodes with [`Project.WorkflowReminders`](../../Project/WorkflowReminders.hs).
+Start with a small observable change and compare the judgment with actual
+outcomes while retaining the original evidence.
 
 ## React to a model round
 
