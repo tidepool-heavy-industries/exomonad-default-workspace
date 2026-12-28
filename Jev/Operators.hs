@@ -133,6 +133,7 @@ import Jev.Core
   )
 import Tidepool.Aeson.Value (ToJSON (..), Value (String))
 import Tidepool.Effects.Core (Jev, JevCallError (..))
+import Tidepool.Inspection ()
 import Tidepool.Inspection.Display (Display (..))
 import Tidepool.Inspection.Tree (DisplayTree (..), literalText)
 
@@ -387,20 +388,6 @@ instance Display err => Display (JevError err) where
     Prepare reason -> Constructor "Prepare" [("failure", displayTree reason)]
     Transport reason -> Constructor "Transport" [("failure", displayTree reason)]
     Decode reason -> Constructor "Decode" [("failure", displayTree reason)]
-
-instance Display JevCallError where
-  displayTree failure = case failure of
-    JevUnconfigured -> Constructor "JevUnconfigured" []
-    JevCallCap -> Constructor "JevCallCap" []
-    JevTransport message -> Constructor "JevTransport" [("message", displayTree message)]
-    JevTimeout -> Constructor "JevTimeout" []
-    JevHttp status body -> Constructor "JevHttp"
-      [("status", displayTree status), ("body", displayTree body)]
-    JevCircuitOpen status retryAfter -> Constructor "JevCircuitOpen"
-      [("status", displayTree status), ("retryAfter", displayTree retryAfter)]
-    JevClientSetup message -> Constructor "JevClientSetup" [("message", displayTree message)]
-    JevBodyLimit -> Constructor "JevBodyLimit" []
-    JevMalformed message -> Constructor "JevMalformed" [("message", displayTree message)]
 
 instance Display PrepError where
   displayTree failure = case failure of
