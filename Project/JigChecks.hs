@@ -3,7 +3,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
-module Project.JigChecks (examples, installed) where
+module Project.JigChecks (examples, installed, retainedColleague) where
 
 import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)
@@ -57,3 +57,31 @@ examples = do
   void $ C.turn owner "stopAgent readerAgent"
   collectFile
   C.assertCell owner "file worker stop is observable" "case lineResult of { Right (Left _) -> True; _ -> False }"
+
+-- One dialogue, two distinct requests and one notebook. The simulated
+-- colleague's second reply needs a binding from its first activation.
+retainedColleague :: Member C.RecipeCheck e => Eff e ()
+retainedColleague = do
+  owner <- C.root
+  source <- C.readFile owner (T.pack workspaceRoot <> "/checks/retained-colleague.hs")
+  case T.splitOn "\n\n" source of
+    [launch, progress, readProgress, ask, pause, clarify, solve, collect] -> do
+      let cell actor = void . C.turn actor
+      void $ C.turn owner launch
+      worker <- C.checkActor <$> C.activation
+      cell worker progress
+      cell owner readProgress
+      C.assertCell owner "typed finding before settlement"
+        "case finding of { ProgressUpdate _ msg -> msg == \"Five choices for the first digit.\"; _ -> False }"
+      cell worker ask
+      cell owner pause
+      C.assertCell owner "the question settles while the colleague stays live"
+        "case question of { Right (Right (Left msg)) -> msg == \"Can a digit repeat?\" && observedState between == AgentRunning; _ -> False }"
+      cell owner clarify
+      again <- C.checkActor <$> C.activation
+      C.check "the follow-up activates the same incarnation" (again == worker)
+      cell again solve
+      cell owner collect
+      C.assertCell owner "fresh request, retained notebook, confirmed retirement"
+        "requestId first /= requestId followUp && retirement == StoppedNow && case counted of { Right (Right (Right 60)) -> True; _ -> False }"
+    _ -> error "Expected eight retained colleague cells"
