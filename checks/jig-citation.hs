@@ -12,7 +12,7 @@ let reader = Jig.investigatorSpec (CiteTools
         (\file (CitedLine n) -> Proof.cite file n)))
 Right readerAgent <- spawnSubagent
   (FreshCtx "Browse .exomonad/config.toml and submit_line for the default model.")
-  (ForkWorktree projectHead) (defaultSpawnOptions Jig.flashHigh reader)
+  (ForkWorktree projectHead) (defaultSpawnOptions Jig.lunaHigh reader)
 Right lineRequest <- request @Proof.Citation readerAgent (".exomonad/config.toml" :: Text) defaultRequestOptions
 -- Collect in a later cell
 lineResult <- await (settledResponse lineRequest)

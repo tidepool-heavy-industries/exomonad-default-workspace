@@ -8,7 +8,7 @@
 -- | Assemble a child from a notebook-defined tool record. Keep request types
 -- concrete at currentRequest, request, R.start and R.settlement in the cell.
 module Project.Jig
-  ( flashHigh, flashHighAt, nestedOptions
+  ( lunaHigh, flashHigh, flashHighAt, nestedOptions
   , Text, Generic, FromJSON, ToJSON, JsonSchema
   , MathEffects, MathTools, mathSpec, InvestigatorEffects, InvestigatorTools, investigatorSpec
   , ProgressTool, progressTool, SettlementTool, settlementTool
@@ -39,11 +39,16 @@ import Tidepool.Effects.Core (ContextReadWrite, Reflect)
 import Tidepool.Inspection.Display (WorkbenchDisplay)
 import Tidepool.Model.Selection
   ( Model, DeepSeek, deepSeek, DeepSeekOptions (..), DeepSeekReasoning (DeepSeekHigh)
+  , OpenAI, openAI, OpenAIOptions (..), OpenAIReasoning (OpenAIHigh)
   , allowSpawnAgent, modelPermissions )
 import Tidepool.Model (SpawnAgent)
 
--- | The run's catalog maps this entry to December DeepSeek Flash. A workspace
--- using another key can select it explicitly. The host checks the exact grant.
+-- | The Persona helper preset. Check spawnModels for the keys and efforts
+-- admitted by the current actor and notebook.
+lunaHigh :: Model OpenAI
+lunaHigh = openAI catalogIdentity "luna" (OpenAIOptions OpenAIHigh)
+
+-- | The Flash preset for workspaces with a DeepSeek grant.
 flashHigh :: Model DeepSeek
 flashHigh = flashHighAt "flash"
 

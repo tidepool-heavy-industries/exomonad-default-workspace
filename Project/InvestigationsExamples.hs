@@ -9,7 +9,7 @@
 -- import qualified Project.Investigations as I
 -- import qualified Project.InvestigationsExamples as IE
 -- import qualified Project.Jig as Jig
--- Right coins <- I.start me "coins" [IE.coins Jig.flashHigh 95]
+-- Right coins <- I.start me "coins" [IE.coins Jig.lunaHigh 95]
 -- @
 --
 -- In later cells use @I.status coins@ and @I.harvest coins@. To end the

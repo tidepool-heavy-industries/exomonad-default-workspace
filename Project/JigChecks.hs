@@ -36,11 +36,11 @@ examples = do
         let (start, collect) = T.breakOn "-- Collect in a later cell" source
         void $ C.turn owner start
         active <- C.activation
-        C.check (name <> " activated Flash") (C.checkModel active == Just "deepseek-flash")
+        C.check (name <> " activated Luna") (C.checkModel active == Just "gpt-6-luna")
         pure (void (C.turn owner collect))
   collectLead <- run "nested"
-  C.assertCell owner "nested authority is limited to fresh Flash spawns"
-    "spawnPermissions (Jig.nestedOptions Jig.flashHigh leader) == Model.modelPermissions [Model.allowSpawnAgent Jig.flashHigh]"
+  C.assertCell owner "nested authority is limited to fresh Luna spawns"
+    "spawnPermissions (Jig.nestedOptions Jig.lunaHigh leader) == Model.modelPermissions [Model.allowSpawnAgent Jig.lunaHigh]"
   void $ C.turn owner "stopAgent leadAgent"
   collectLead
   C.assertCell owner "lead stop is observable" "case leadResult of { Right (Left _) -> True; _ -> False }"

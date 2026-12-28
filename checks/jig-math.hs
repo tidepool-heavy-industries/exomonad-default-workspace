@@ -27,7 +27,7 @@ let solver = Jig.mathSpec (RootTools
         (\_ t@(Trial n) -> pure (if n > 0 && n <= 100 && n*n == 169 then Right t else Left "Try again."))))
 trials <- R.start book
 Right solverAgent <- spawnSubagent (FreshCtx "Use square and log_trial, then submit_root for 169.")
-  SameDir (defaultSpawnOptions Jig.flashHigh solver)
+  SameDir (defaultSpawnOptions Jig.lunaHigh solver)
 Right trialRequest <- request @Trial solverAgent (recordTrial (R.client trials)) defaultRequestOptions
 -- Collect in a later cell
 trialResult <- await (settledResponse trialRequest)
