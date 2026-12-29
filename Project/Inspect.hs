@@ -18,7 +18,7 @@ import qualified Data.Text as T
 import Tidepool.Inspection.Display (WorkbenchDisplay)
 import Data.Void (absurd)
 import Tidepool.Agent.Reply
-  ( Replies, RequestScope (..), attemptReply, requestReplyOf )
+  ( Replies, RequestScope (..), reply, ReplyError, requestReplyOf )
 import Tidepool.Agent.Watch (Watches)
 import qualified Tidepool.Command as Cmd
 import Tidepool.Effects.Authored (FsRead)
@@ -36,14 +36,14 @@ type Inspecting effects =
 -- Resolve the active typed request here, so a model never has to retype an
 -- opaque request, execution, worktree or actor reference from its handoff.
 settle :: forall input output effects.
-  (WorkbenchDisplay output, Member Replies effects)
+  (WorkbenchDisplay output, Member Abort effects, Member Replies effects)
   => Eff effects (RequestScope input output) -> (input -> Either Text output) -> Eff effects Text
 settle getScope decide = do
   scope <- getScope
   case scope of
     RequestUnavailable issue -> pure (T.pack (show issue))
     RequestActive _ current -> case (requestReplyOf scope, decide current) of
-      (Just reply, Right result) -> either (T.pack . show) absurd <$> attemptReply reply result
+      (Just target, Right result) -> either (T.pack . show) absurd <$> tryAs @ReplyError (reply target result)
       (_, Left why) -> pure why
       _ -> pure (T.pack "Request closed before settlement")
 

@@ -25,7 +25,6 @@ module Project.RebaseRouter
   , adviceFor
   ) where
 
-import Tidepool.Abort (Abort, tryAs)
 import Control.Monad (forM, forM_)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map

@@ -63,7 +63,7 @@ nestedOptions :: (Member AgentLaunch e, Member (SpawnAgent modelFamily) e)
 nestedOptions model spec = (defaultSpawnOptions model spec)
   { spawnPermissions = modelPermissions [allowSpawnAgent model] }
 
-type MathEffects = '[Replies, Actor, Reflect]
+type MathEffects = '[Replies, Actor, Reflect, Abort]
 type InvestigatorEffects = '[Replies, Actor, Reflect, FsRead, Abort]
 
 data MathTools extra mode = MathTools
@@ -109,7 +109,7 @@ type SettlementTool input = Sync (Call input Text)
 
 -- | Validate in the child's live context, then settle the same typed request.
 -- A refusal leaves it open for correction. Only the input needs a JSON schema.
-settlementTool :: (Member Replies e, WorkbenchDisplay result) => Text
+settlementTool :: (Member Abort e, Member Replies e, WorkbenchDisplay result) => Text
                -> Eff (ContextOrderedEffects e) (RequestScope job result)
                -> (job -> input -> Eff (ContextOrderedEffects e) (Either Text result))
                -> AsServerT (Eff e) :- SettlementTool input

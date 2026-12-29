@@ -7,6 +7,7 @@
 
 module Project.Implementer (forkImplementers) where
 
+import Tidepool.Abort (Abort, abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -125,7 +126,7 @@ publish grant message parent = do
 
 -- The workbench and its instructions travel together. Only the plan's tasks
 -- can receive a writer, each forked at its own committed source.
-forkImplementers :: (KnownFamily f, Member (SpawnAgent f) e, Member AgentLaunch e, Member Replies e)
+forkImplementers :: (KnownFamily f, Member (SpawnAgent f) e, Member AgentLaunch e, Member Abort e, Member Replies e)
   => Model f -> G.Plan -> Eff e [CandidateAdmission]
 forkImplementers model plan = forkTasksUsing spawn (map G.job grants)
   where
@@ -134,7 +135,7 @@ forkImplementers model plan = forkTasksUsing spawn (map G.job grants)
       [grant] -> spawnSubagent (FreshCtx (assignment work)) checkout
         ((defaultSpawnOptions model (implementerSpec grant))
           {spawnLabel = Just (taskName work), spawnInstructions = Just instructions})
-      _ -> pure (Left (SpawnRefused "Expected a unique authorized assignment."))
+      _ -> abort (SpawnRefused "Expected a unique authorized assignment.")
     assignment work = T.unlines
       [ obligation work, "Owned files " <> T.intercalate ", " (ownedPaths work)
       , "Base " <> renderGitOid (taskSource work), acceptance work ]

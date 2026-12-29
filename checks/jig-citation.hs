@@ -10,10 +10,10 @@ let reader = Jig.investigatorSpec (CiteTools
       (Jig.settlementTool "Submit the open line defining the default model."
         (currentRequest @Text @Proof.Citation)
         (\file (CitedLine n) -> Proof.cite file n)))
-Right readerAgent <- spawnSubagent
+readerAgent <- spawnSubagent
   (FreshCtx "Browse .exomonad/config.toml and submit_line for the default model.")
   (ForkWorktree projectHead) (defaultSpawnOptions Jig.lunaHigh reader)
-Right lineRequest <- request @Proof.Citation readerAgent (".exomonad/config.toml" :: Text) defaultRequestOptions
+lineRequest <- request @Proof.Citation readerAgent (".exomonad/config.toml" :: Text) defaultRequestOptions
 -- Collect in a later cell
 lineResult <- await (settledResponse lineRequest)
 readerStop <- stopAgent readerAgent

@@ -51,7 +51,7 @@ defaultReviewFlowPolicy reviewerModel = ReviewFlowPolicy
             { spawnInstructions = Just instructions
             , spawnLabel = Just "review"
             }
-      spawned <- spawnSubagent (FreshCtx context) (ForkWorktree source) spawnOptions
+      spawned <- tryAs @SpawnError $ spawnSubagent (FreshCtx context) (ForkWorktree source) spawnOptions
       case spawned of
         Left issue -> pure (Left (WorkSpawnRefused issue))
         Right reviewer -> do
@@ -59,7 +59,7 @@ defaultReviewFlowPolicy reviewerModel = ReviewFlowPolicy
                 { requestLabel = Just "review"
                 , requestReporting = Silent
                 }
-          admitted <- requestWithProgress @WorkProgress @(Outcome ReviewDecision)
+          admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome ReviewDecision)
             reviewer request requestOptions
           pure (either (Left . WorkRequestRefused reviewer) Right admitted)
   , flowCorrectionInstructions = projectPrompt "review" <>

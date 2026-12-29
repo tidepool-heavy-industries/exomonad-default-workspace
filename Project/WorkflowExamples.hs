@@ -67,26 +67,26 @@ data CandidateAdmission
 -- Fresh workers receive the assignment without inheriting the coordinator's
 -- conversation or bindings. There is no checkpoint to acquire or release.
 admitFreshCandidates
-  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => Model modelFamily -> [(Workspace, Task)] -> Eff effects [CandidateAdmission]
 admitFreshCandidates model = admitFreshUsing (spawnTask model)
 
 -- The caller selects the workbench. The same owner preserves assignment
 -- order, prepares every checkout and activates each accepted worker.
 admitFreshUsing
-  :: Member Replies effects
-  => (Workspace -> Task -> Eff effects (Either SpawnError AgentRef))
+  :: (Member Abort effects, Member Replies effects)
+  => (Workspace -> Task -> Eff effects AgentRef)
   -> [(Workspace, Task)] -> Eff effects [CandidateAdmission]
 admitFreshUsing spawn work = do
-  idle <- mapM (\(workspace, job) -> (,) job <$> spawn workspace job) work
+  idle <- mapM (\(workspace, job) -> (,) job <$> tryAs @SpawnError (spawn workspace job)) work
   mapM (activateCandidate ActorOwned) idle
 
 activateCandidate
-  :: Member Replies effects
+  :: (Member Abort effects, Member Replies effects)
   => WorkerLifetime -> (Task, Either SpawnError AgentRef) -> Eff effects CandidateAdmission
 activateCandidate _ (job, Left issue) = pure (CandidateSpawnRefused job issue)
 activateCandidate lifetime (job, Right actor) = do
-  admitted <- requestWithProgress @WorkProgress @(Outcome Candidate) actor job
+  admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome Candidate) actor job
     (defaultRequestOptions { requestLifetime = lifetime })
   pure $ case admitted of
     Left issue -> CandidateRequestRefused job actor issue
@@ -103,27 +103,27 @@ data CandidateAdmissions = CandidateAdmissions
 -- Workspace choices can share SameDir or choose exact ForkWorktree sources.
 -- These actor-owned handles remain available in subsequent notebook cells.
 admitCandidates
-  :: (KnownFamily modelFamily, Member (ForkAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  :: (KnownFamily modelFamily, Member (ForkAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => Model modelFamily -> [(Workspace, Task)]
   -> Eff effects (Either CheckpointRefusal CandidateAdmissions)
 admitCandidates = admitCandidatesWithLifetime ActorOwned
 
 admitCandidatesWithLifetime
-  :: (KnownFamily modelFamily, Member (ForkAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  :: (KnownFamily modelFamily, Member (ForkAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => WorkerLifetime -> Model modelFamily -> [(Workspace, Task)]
   -> Eff effects (Either CheckpointRefusal CandidateAdmissions)
 admitCandidatesWithLifetime lifetime model work = do
-  captured <- checkpoint model "candidate coordination"
+  captured <- tryAs @CheckpointRefusal $ checkpoint model "candidate coordination"
   case captured of
     Left issue -> pure (Left issue)
     Right context -> do
       idle <- mapM (spawn context) work
       admitted <- mapM (activateCandidate lifetime) idle
-      released <- releaseCheckpoint context
+      released <- tryAs @CheckpointRefusal $ releaseCheckpoint context
       pure (Right (CandidateAdmissions admitted released))
   where
     spawn context (workspace, task) = do
-      ready <- spawnSubagent (ForkCtx context) workspace
+      ready <- tryAs @SpawnError $ spawnSubagent (ForkCtx context) workspace
         ((defaultSpawnOptions model (coderSpecFor task))
           { spawnInstructions = Just (taskContext task), spawnLabel = Just (taskName task)
           , spawnLifetime = lifetime })

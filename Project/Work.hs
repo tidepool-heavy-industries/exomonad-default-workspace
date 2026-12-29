@@ -144,29 +144,29 @@ decisionContext decision = Text.unlines
     details = questionDetails question
 
 updateDecision
-  :: Member Replies effects
-  => Request result -> AcceptedDecision -> Eff effects (Either ReplyError RequestUpdate)
+  :: (Member Abort effects, Member Replies effects)
+  => Request result -> AcceptedDecision -> Eff effects RequestUpdate
 updateDecision response = updateRequest response . decisionContext
 
 -- Separate creation from activation so a coordinator can prepare every
 -- checkout before any of the workers start their typed requests.
 spawnTask
-  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects)
-  => Model modelFamily -> Workspace -> Task -> Eff effects (Either SpawnError AgentRef)
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects)
+  => Model modelFamily -> Workspace -> Task -> Eff effects AgentRef
 spawnTask model workspace work =
   spawnSubagent (FreshCtx (taskContext work)) workspace
     ((defaultSpawnOptions model (coderSpecFor work))
       { spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just (taskName work) })
 
 implement
-  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => Model modelFamily -> Task -> Eff effects (Either WorkAdmissionError (Request (Outcome Candidate), Progress WorkProgress))
 implement model work = do
-  spawned <- spawnTask model (ForkWorktree currentCheckout) work
+  spawned <- tryAs @SpawnError $ spawnTask model (ForkWorktree currentCheckout) work
   case spawned of
     Left issue -> pure (Left (WorkSpawnRefused issue))
     Right worker -> do
-      admitted <- requestWithProgress @WorkProgress @(Outcome Candidate) worker work defaultRequestOptions
+      admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome Candidate) worker work defaultRequestOptions
       pure (either (Left . WorkRequestRefused worker) Right admitted)
 
 -- Exact-scope reviews return findings to their requester because there is no
@@ -204,7 +204,7 @@ taskReviewerSpec :: KnownFamily modelFamily => Model modelFamily
 taskReviewerSpec _ = Installed.agentSpec
 
 reviewCandidate
-  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => Model modelFamily -> Task -> RepairOwner -> Candidate
   -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
 reviewCandidate model work owner candidate =
@@ -213,7 +213,7 @@ reviewCandidate model work owner candidate =
     (taskName work <> " review") (ReviewRequest (AssignedTask work) candidate owner)
 
 reviewCommit
-  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => Model modelFamily -> Text -> GitOid -> GitOid -> Text -> [Text]
   -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
 reviewCommit model name base commit accept owned = requestReview model name $
@@ -239,32 +239,32 @@ unownedPaths base candidate owned = do
 
 -- Direct requests and exact-scope reviews keep the ordinary workspace row.
 requestReview
-  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => Model modelFamily -> Text -> ReviewRequest
   -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
 requestReview model = reviewWith (defaultSpawnOptions model workspaceAgentSpec)
 
 reviewWith
-  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects
      , HasInstalledAgentApi tools child, KnownEffects child, KnownToolEffects child, ConcurrentEffects child)
   => SpawnOptions modelFamily tools child -> Text -> ReviewRequest
   -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
 reviewWith options name input = do
-  spawned <- spawnSubagent (FreshCtx (reviewContext input))
+  spawned <- tryAs @SpawnError $ spawnSubagent (FreshCtx (reviewContext input))
     (ForkWorktree (atRef (GitRef (renderGitOid (candidateCommit (reviewInput input))))))
     (options { spawnInstructions = Just (projectPrompt "review"), spawnLabel = Just name })
   case spawned of
     Left issue -> pure (Left (WorkSpawnRefused issue))
     Right reviewer -> do
-      admitted <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) reviewer input defaultRequestOptions
+      admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome ReviewDecision) reviewer input defaultRequestOptions
       pure (either (Left . WorkRequestRefused reviewer) Right admitted)
 
 -- Exact-scope findings return to the owner. A retained implementer receives an
 -- independent caller-owned request; no implicit lifetime transfer is needed.
 repair
-  :: Member Replies effects
+  :: (Member Abort effects, Member Replies effects)
   => Text -> ReviewRequest -> Candidate -> [Text]
-  -> Eff effects (Either ReviewDecision (Either RequestError (Request (Outcome Candidate))))
+  -> Eff effects (Either ReviewDecision (Request (Outcome Candidate)))
 repair name reviewRequest candidate findings = case reviewBasis reviewRequest of
   ExactScope _ _ _ -> pure (Left (Repair candidate findings))
   AssignedTask work -> case repairOwner reviewRequest of
@@ -274,9 +274,9 @@ repair name reviewRequest candidate findings = case reviewBasis reviewRequest of
       (defaultRequestOptions { requestLabel = Just name, requestGuidance = Just (projectPrompt "repair") })
 
 requestIncorporation
-  :: Member Replies effects
+  :: (Member Abort effects, Member Replies effects)
   => AgentRef -> Text -> Task -> PlanAmendment
-  -> Eff effects (Either RequestError (Request Incorporation))
+  -> Eff effects (Request Incorporation)
 requestIncorporation recipient name work amendment = request @Incorporation recipient
   (IncorporationTask work amendment)
   (defaultRequestOptions { requestLabel = Just name, requestGuidance = Just (projectPrompt "incorporate") })
@@ -294,19 +294,19 @@ designQuestion task candidate finding = DesignQuestion
   }
 
 consultDesign
-  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects, Member Watches effects)
+  :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects, Member Watches effects)
   => DesignSlot modelFamily -> DesignQuestion
   -> Eff effects (Either WorkAdmissionError (Request DesignAnswer, Watch (Either ResponseFailure DesignAnswer)))
 consultDesign slot question = do
   let model = specialistModel slot
-  spawned <- spawnSubagent (FreshCtx (designContext slot question))
+  spawned <- tryAs @SpawnError $ spawnSubagent (FreshCtx (designContext slot question))
     (ForkWorktree (atRef (GitRef (renderGitOid (questionSource question)))))
     ((defaultSpawnOptions model workspaceAgentSpec)
       { spawnInstructions = Just (projectPrompt "specialist"), spawnLabel = Just (specialistLabel slot) })
   case spawned of
     Left issue -> pure (Left (WorkSpawnRefused issue))
     Right expert -> do
-      admitted <- request @DesignAnswer expert question defaultRequestOptions
+      admitted <- tryAs @RequestError $ request @DesignAnswer expert question defaultRequestOptions
       case admitted of
         Left issue -> pure (Left (WorkRequestRefused expert issue))
         Right reply -> do

@@ -7,7 +7,6 @@
 
 module Project.PatchReview (reviewAll, reviewerSpec, Verdict (..), verdict, checks) where
 
-import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -23,7 +22,8 @@ import qualified Project.Slots as Slots
 import Project.Lenses (byRange, recallPage)
 import qualified Project.Watchdog as W
 import Tidepool.Actors.Exomonad
-  ( AgentLaunch, Workspace(ForkWorktree), atRef, Replies, ResponseResult(responseValue),
+  ( Abort, tryAs, RequestError, SpawnError
+  , AgentLaunch, Workspace(ForkWorktree), atRef, Replies, ResponseResult(responseValue),
     defaultRequestOptions, Watches, settledResponse, await, renderGitOid, request,
     SpawnOptions(spawnLabel), SpawnContext(FreshCtx), defaultSpawnOptions, spawnSubagent )
 import Tidepool.Aeson.FromJSON (FromJSON)
@@ -112,13 +112,13 @@ reviewAll model batch = do
       let job = assignment check
           input = ReviewRequest (AssignedTask job) (candidate check) (RetainedImplementer (actor check))
           label = taskName job <> " review"
-      started <- spawnSubagent (FreshCtx (brief check))
+      started <- tryAs @SpawnError $ spawnSubagent (FreshCtx (brief check))
         (ForkWorktree (atRef (GitRef (renderGitOid (tip check)))))
         ((defaultSpawnOptions model reviewerSpec) {spawnLabel = Just label})
       case started of
         Left issue -> pure (Left (T.pack (show issue)))
         Right reviewer -> do
-          result <- request @(Outcome ReviewDecision) reviewer input defaultRequestOptions
+          result <- tryAs @RequestError $ request @(Outcome ReviewDecision) reviewer input defaultRequestOptions
           pure (either (Left . T.pack . show) (Right . (,,) input reviewer) result)
 
     observe (input, reviewer, reply) = do
@@ -139,7 +139,7 @@ reviewAll model batch = do
     repair (check, Changes notes) = do
       let message = "Repair your last submission, then call submit_candidate again. Reviewer findings:\n"
             <> T.unlines notes
-      result <- request @(Outcome Candidate) (actor check)
+      result <- tryAs @RequestError $ request @(Outcome Candidate) (actor check)
         (RepairTask (assignment check) (candidate check) notes)
         (defaultRequestOptions { A.requestGuidance = Just message })
       pure (either (Left . T.pack . show) (Right . recheck check) result)

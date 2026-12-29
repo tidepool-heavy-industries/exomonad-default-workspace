@@ -34,8 +34,8 @@ type CodingTools effects = Toolset (CodingNotebook effects)
 
 tools ::
   ( KnownToolEffects effects, ConcurrentEffects effects
-  , Member Commands effects, Member Watches effects, Member Console effects, Member Jev effects, Member Abort effects, Member Reflect effects
-  , Member Replies effects, Member BoundWorktree effects
+  , Member Commands effects, Member Watches effects, Member Console effects, Member Jev effects, Member Reflect effects
+  , Member Abort effects, Member Replies effects, Member BoundWorktree effects
   ) =>
   WorkspaceTools effects (AsServerT (Eff effects))
 tools = Toolset {notebook = haskellTools, shell = Shell.tools, review = ReviewTools.tools, reload = standardReload}

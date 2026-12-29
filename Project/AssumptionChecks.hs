@@ -15,8 +15,8 @@ changes = do
   owner <- root
   void $ turn owner "import Project.AssumptionExamples"
   void $ turn owner (Text.unlines
-    [ "Right producer <- spawnSubagent (FreshCtx \"report observed build failures\") SameDir (defaultSpawnOptions currentModel workspaceAgentSpec)"
-    , "Right (_, updates) <- requestWithProgress @Int @Text producer (\"report observed build failures\" :: Text) defaultRequestOptions"
+    [ "producer <- spawnSubagent (FreshCtx \"report observed build failures\") SameDir (defaultSpawnOptions currentModel workspaceAgentSpec)"
+    , "(_, updates) <- requestWithProgress @Int @Text producer (\"report observed build failures\" :: Text) defaultRequestOptions"
     ])
   producer <- activation
   void $ turn owner "let project observation = case observation of { ProgressUpdate _ value -> Just value; _ -> Nothing }\nwatcher <- R.start (assumptionDefinition me (0 :: Int) (R.progress updates) project (pure . regression id \"new build failures: revisit the pending work\"))"

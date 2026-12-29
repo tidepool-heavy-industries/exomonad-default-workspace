@@ -26,7 +26,8 @@ import qualified Project.Receipt as Receipt
 import qualified Project.Watchdog as W
 import qualified Tidepool.Actor.Record as R
 import Tidepool.Actors.Exomonad
-  ( AgentLaunch, Actor, Workspace(SameDir), Replies, defaultRequestOptions, settledResponse,
+  ( tryAs, RequestError, SpawnError
+  , AgentLaunch, Actor, Workspace(SameDir), Replies, defaultRequestOptions, settledResponse,
     await, request, SpawnOptions(spawnLabel), SpawnContext(FreshCtx), defaultSpawnOptions,
     spawnSubagent )
 import Tidepool.Aeson.FromJSON (FromJSON, Result(..), decode, fromJSON)
@@ -142,7 +143,7 @@ mapSeam model job = do
   where
     -- Dispatch all requests before waiting, including when one admission fails.
     wave api agents = do
-      pending <- mapM (\a -> request @Text a (B.ticket api) defaultRequestOptions) agents
+      pending <- mapM (\a -> tryAs @RequestError $ request @Text a (B.ticket api) defaultRequestOptions) agents
       concat <$> mapM collect pending
     collect (Left problem) = pure [T.pack (show problem)]
     collect (Right pending) = do
@@ -150,7 +151,7 @@ mapSeam model job = do
       pure $ case result of
         Right (Right _) -> []
         issue -> [T.pack (show issue)]
-    launch role clue = spawnSubagent (FreshCtx (brief role clue)) SameDir
+    launch role clue = tryAs @SpawnError $ spawnSubagent (FreshCtx (brief role clue)) SameDir
       ((defaultSpawnOptions model scoutSpec) {spawnLabel = Just (T.toLower (T.pack (show role)))})
     brief role clue = T.unlines
       [ "The lead handles this larger question: " <> question job

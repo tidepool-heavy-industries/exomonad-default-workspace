@@ -7,7 +7,6 @@
 
 module Project.MergeChecks (redPreserved, greenReceipt, commandFailure, checkedHeadChanged, dirtyAfterSuccess, MergeProbe (probeCommand), mergeProbe) where
 
-import Tidepool.Abort (Abort)
 import Prelude hiding (writeFile)
 import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)

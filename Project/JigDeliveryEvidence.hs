@@ -47,9 +47,8 @@ examples = do
     , "let book :: R.ActorSpec Trials (LocalEffects Trials '[Replies, Actor])"
     , "    book = R.definition \"trials\" (Actor.Selected knownEffects) Trials { attempts = [], readTrials = \\() -> gets reverse, recordTrial = \\t -> modify' (t :) >> pure (Right ()) }"
     , "trials <- R.start book"
-    , "started <- spawnSubagent (FreshCtx \"Use the checked trial tools.\") SameDir (defaultSpawnOptions Jig.lunaHigh Driver.worker)"
-    , "let who = either (error . T.pack . show) id started"
-    , "Right pending <- request @Int who (recordTrial (R.client trials)) defaultRequestOptions"
+    , "who <- spawnSubagent (FreshCtx \"Use the checked trial tools.\") SameDir (defaultSpawnOptions Jig.lunaHigh Driver.worker)"
+    , "pending <- request @Int who (recordTrial (R.client trials)) defaultRequestOptions"
     ]
   child <- Check.checkActor <$> Check.activation
   void $ Check.turn child $ T.unlines

@@ -46,7 +46,7 @@ examples = do
   C.assertCell owner "lead stop is observable" "case leadResult of { Right (Left _) -> True; _ -> False }"
   collectMath <- run "math"
   C.assertCell owner "math installs only ordered domain handlers with no filesystem effects"
-    "TestJig.installed [\"recall_page\",\"square\",\"log_trial\",\"submit_root\"] [\"Replies\",\"Actor\",\"Reflect\"] solver"
+    "TestJig.installed [\"recall_page\",\"square\",\"log_trial\",\"submit_root\"] [\"Replies\",\"Actor\",\"Reflect\",\"Abort\"] solver"
   void $ C.turn owner "Right () <- R.call (recordTrial (R.client trials)) (Trial 5)\nstopAgent solverAgent"
   collectMath
   C.assertCell owner "typed trials remain visible after worker retirement" "observedTrials == [Trial 5]"

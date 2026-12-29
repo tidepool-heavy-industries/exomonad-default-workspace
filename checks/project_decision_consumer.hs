@@ -11,8 +11,8 @@ reportProgress (WorkProgress [] remainingQuestions)
 let newer = semantics { questionDetails = (questionDetails semantics) { questionFinding = "A new owning consumer contradicts the earlier answer." } }
 let changedQuestions = raiseQuestion newer openQuestions
 inspectFull (map questionKey remainingQuestions == ["product-gate"], resolveQuestion acceptedDecision changedQuestions == changedQuestions, raiseQuestion semantics firstQuestions == firstQuestions, taskSource assignedWork == incorporatedHead)
-consumerAgent <- either (error . T.pack . show) pure =<< spawnSubagent (FreshCtx (taskContext assignedWork)) (ForkWorktree (atRef (GitRef (renderGitOid (taskSource assignedWork)))))
+consumerAgent <- spawnSubagent (FreshCtx (taskContext assignedWork)) (ForkWorktree (atRef (GitRef (renderGitOid (taskSource assignedWork)))))
   ((defaultSpawnOptions currentModel workspaceAgentSpec)
     { spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just (taskName assignedWork) })
-Right (consumer, consumerQuestions) <- requestWithProgress @WorkProgress @(Outcome Candidate) consumerAgent assignedWork defaultRequestOptions
+(consumer, consumerQuestions) <- requestWithProgress @WorkProgress @(Outcome Candidate) consumerAgent assignedWork defaultRequestOptions
 pollReply sessionReply

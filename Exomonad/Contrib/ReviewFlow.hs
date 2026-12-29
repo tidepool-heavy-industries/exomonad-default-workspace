@@ -100,7 +100,7 @@ data ReviewFlowPolicy modelFamily = ReviewFlowPolicy
   -- implementer's original request identity for correlation.
   , flowCompleted :: Maybe (R.Send ReviewCompletion)
   , flowIntegration :: Maybe Merge.MergeTarget
-  , flowReviewer :: forall effects. (Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  , flowReviewer :: forall effects. (Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
       => Model modelFamily -> ReviewSourcePlan -> ReviewRequest -> Text
       -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
   , flowCorrectionInstructions :: Text
@@ -329,7 +329,7 @@ checkedReviewFlow owner task policy implementer checks =
 
 buildReviewFlow
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects
-     , Member Replies effects, Member Actor effects, Member Notifications effects
+     , Member Abort effects, Member Replies effects, Member Actor effects, Member Notifications effects
      , Member AgentLaunch effects, Member AgentControl effects
   , Member BoundWorktree effects, Member WorktreeIntegration effects
      , Member Commands effects, Member Watches effects, Member Jev effects, Member Abort effects
@@ -710,7 +710,7 @@ buildReviewFlow profile prepareSource owner task policy implementer checkPlan ch
                     , requestGuidance = Just (flowCorrectionInstructions policy)
                     , requestReporting = Silent
                     }
-              admitted <- requestWithProgress @WorkProgress @(Outcome ReviewDecision)
+              admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome ReviewDecision)
                 recipient request options
               case admitted of
                 Left issue -> publish (ReviewStopped (RequestAdmissionRefused recipient issue))
@@ -743,7 +743,7 @@ buildReviewFlow profile prepareSource owner task policy implementer checkPlan ch
                 , requestGuidance = Just (flowRepairInstructions policy)
                 , requestReporting = Silent
                 }
-          admitted <- requestWithProgress @WorkProgress @(Outcome Candidate)
+          admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome Candidate)
             recipient request options
           case admitted of
             Left issue -> publish (ReviewStopped (RequestAdmissionRefused recipient issue))

@@ -12,7 +12,6 @@ module Project.InvestigationsChecks
   , withCalculator, invoke
   , demoSpec, fileSpec, released, withExtraField, canonical, launchChecks ) where
 
-import Tidepool.Abort (Abort)
 import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (isLeft)
@@ -26,7 +25,7 @@ import qualified Project.InvestigationsStore as S
 import qualified Project.Jig as Jig
 import qualified Tidepool.Agent.Contract as A
 import Tidepool.Actors.Exomonad
-  ( Actor, Replies, AgentRef, agentIdentity, StopOutcome (..), Model, KnownFamily
+  ( Abort, Actor, Replies, AgentRef, agentIdentity, StopOutcome (..), Model, KnownFamily
   , SpawnError (..), SpawnRetainedResources (..), SpawnCleanup (..) )
 import Tidepool.Aeson (Value (..), object, (.=), toJSON)
 import qualified Tidepool.Check as C
@@ -34,7 +33,7 @@ import Tidepool.Effects.Core (FsRead)
 
 -- A constrained notebook lets a model-free driver exercise both progress
 -- paths. The shipped child example has only its compiled handlers.
-type DemoEffects = '[Replies, Actor]
+type DemoEffects = '[Replies, Actor, Abort]
 demoSpec :: A.AgentSpec (A.ConcurrentHaskellTools DemoEffects) DemoEffects
 demoSpec = A.defaultConcurrentWorkbenchSpec
 
