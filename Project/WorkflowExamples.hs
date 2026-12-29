@@ -171,7 +171,7 @@ awaitCandidates admissions =
 -- against the issued handles. scopeBody and scopeCleanup remain independent.
 scopedCandidates
   :: ( KnownFamily modelFamily, Member (ForkAgent modelFamily) effects
-     , Member ResourceScopes effects, Member AgentLaunch effects
+     , Member ResourceScopes effects, Member Abort effects, Member AgentLaunch effects
      , Member Replies effects, Member Watches effects )
   => Model modelFamily -> [(Workspace, Task)]
   -> Eff effects (ScopeOutcome CandidateRunReport)

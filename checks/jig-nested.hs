@@ -8,7 +8,7 @@ data Tally = Tally { total :: Int } deriving (Show, Generic, FromJSON, A.JsonSch
 data Method = Method { approach :: Text } deriving (Generic, FromJSON, A.JsonSchema)
 data ChildReport = LaunchFailed SpawnError | RequestFailed RequestError
   | Finished (Either AwaitError (Either ResponseFailure (ResponseResult Tally))) deriving Show
-type LeadEffects = '[Replies, Actor, Reflect, Watches, ResourceScopes, AgentLaunch, SpawnAgent OpenAI]
+type LeadEffects = '[Replies, Actor, Reflect, Watches, ResourceScopes, AgentLaunch, SpawnAgent OpenAI, Abort]
 data LeadTools mode = LeadTools { crossCheck :: mode A.:- Jig.SettlementTool Method }
 let cross :: Text -> Method -> Eff (A.ContextOrderedEffects LeadEffects) (ScopeOutcome ChildReport)
     cross question (Method idea) = withScope $ \scope -> do

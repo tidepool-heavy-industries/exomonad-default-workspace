@@ -8,7 +8,7 @@ module Project.Search
   , referDoubts, refereeReceipts
   ) where
 
-import Tidepool.Abort (Abort)
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad (forM)
 import Control.Monad.Freer (Eff, Member)
 import Data.List (mapAccumL)
@@ -75,11 +75,11 @@ render (Right evaluation) = case J.result evaluation of
 
 -- The original assessment remains available for widening short excerpts.
 -- Only doubtful rows enter this map. Keep even a refused request's idle agent.
-referDoubts :: Member Replies effects => Text -> Map.Map k (Assessment p AgentRef)
+referDoubts :: (Member Replies effects, Member Abort effects) => Text -> Map.Map k (Assessment p AgentRef)
   -> Eff effects (Map.Map k (AgentRef, Either RequestError (Request Text)))
 referDoubts intent rows = Map.mapMaybe admission <$> J.traverseDoubts submit rows
   where
-    submit row reason = request @Text (evidenceValue row)
+    submit row reason = tryAs @RequestError $ request @Text (evidenceValue row)
       (T.unlines [intent, describeEvidence row, "Uncertainty: " <> J.why reason]) defaultRequestOptions
     admission (row, Left (_, outcome)) = Just (evidenceValue row, outcome)
     admission (_, Right _) = Nothing
