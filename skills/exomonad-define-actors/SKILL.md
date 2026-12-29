@@ -109,9 +109,9 @@ actor and refuse further input. Starting another actor creates fresh state from
 its definition. Reconcile uncertain requests and sends before deciding what new
 work to admit.
 
-When a record actor needs work from another agent, use the ordinary typed
-request operation and keep its returned `Request` handle in the actor state or
-route. Compose `result` as an `Await`; use `requestWithProgress` when progress is
+To request work from another agent, include `Replies` and `Abort` in the
+handler row. Keep the returned `Request` handle in actor state or a route.
+Compose `result` as an `Await`; use `requestWithProgress` when progress is
 an independent input to the interpreter. A request handle is not reconstructed
 from a label, and retaining it does not transfer ownership. For Git review and
 integration, use `exomonad-project-work` as optional authored workflow policy.
@@ -164,9 +164,9 @@ committed seed. Neither changes the record actor's effect row. Workspace access
 and operation authority remain separate: the installed typed AgentSpec determines
 which tools and effects the actor can use.
 
-Add only the effects the handlers need: `Watches` for typed readiness,
-`Commands` to run a command, `Jev` for a judgment. `Jev` and `Commands` are not
-re-exported by the workbench surface — a cell naming them needs
-`import Tidepool.Effects.Core (Jev, Commands)` before the row. The record actor's declared effects are checked when it is installed. For Git
+Use `Watches` for typed readiness. A handler calling `Cmd.run` needs
+`Commands`, `Watches` and `Abort`. For `J.ask` include `Jev` and `Abort`.
+Import `Jev` and `Commands` from `Tidepool.Effects.Core` before naming them
+in a row. Installation checks the declared effects. For Git
 delivery, load `exomonad-project-work` when the review and integration method
 fits the task.

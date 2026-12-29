@@ -60,13 +60,10 @@ while a job is running, transfer it with `Cmd.detach` first or choose
 `Cmd.background` for a completion notice. A record actor subscribes to
 `R.command job` for ongoing handling.
 
-The updated workspace package includes this compiled staged background example
-at `.exomonad/workspace/checks/background-command-example.hs` (template source:
-`exomonad/examples/workspace/.exomonad/checks/background-command-example.hs`):
-start one invocation-owned command, suspend with `awaitCommandEvidence`, and
-retain its exact completion receipt and capture. `completionProjection` supplies
-a compact view. Its owning checks cover nonzero exit and unavailable capture;
-an unavailable read remains an explicit issue. For ongoing observers use a
+In `.exomonad/workspace/checks/background-command-example.hs`, run the imports
+and await stages to capture a command's original completion and output. The
+last two stages are expressions. Wrap each in `display` after applying `tshow`
+to see the compact projection or full evidence. For ongoing observers use a
 record actor and an explicit actor-owned job instead. Routine waits need no
 model polling or forwarding actor.
 
