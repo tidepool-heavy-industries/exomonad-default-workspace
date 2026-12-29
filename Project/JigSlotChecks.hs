@@ -62,7 +62,7 @@ idle _ = error "unexpected effect"
 dispatch :: Text -> Int -> Value
 dispatch status n = case A.compileInstalledTools (A.specTools worker) of
   Left issue -> error (show issue)
-  Right tools -> case run $ interpret idle $ interpret idle $ interpret idle $ interpret idle $
+  Right tools -> case run $ interpret idle $ interpret idle $ interpret idle $ interpret idle $ interpret idle $
       interpret (context "" "" "") $ A.dispatch tools "square" (object ["candidateRoot" .= n]) of
     Right (A.ToolDispatchSuccess value shown) -> item status shown value
     Left issue -> error (show issue)

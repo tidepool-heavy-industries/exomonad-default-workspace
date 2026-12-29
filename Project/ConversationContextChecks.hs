@@ -10,6 +10,7 @@ import Tidepool.Check (RecipeCheck, check)
 import Tidepool.Effects.Core
   ( ConversationRole (..)
   , ConversationTurn (..)
+  , ConversationTurnState (..)
   , TurnItem (..)
   )
 
@@ -45,4 +46,4 @@ boundedHistory = do
       && "no recent" `T.isInfixOf` renderConversationContext 8 120 (Just []))
 
 turn :: [TurnItem] -> ConversationTurn
-turn items = ConversationTurn "t" Nothing Nothing items
+turn items = ConversationTurn "t" (TurnCompleted Nothing) [] Nothing Nothing items

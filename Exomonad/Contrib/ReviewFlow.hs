@@ -331,8 +331,8 @@ buildReviewFlow
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects
      , Member Abort effects, Member Replies effects, Member Actor effects, Member Notifications effects
      , Member AgentLaunch effects, Member AgentControl effects
-  , Member BoundWorktree effects, Member WorktreeIntegration effects
-     , Member Commands effects, Member Watches effects, Member Jev effects, Member Abort effects
+     , Member BoundWorktree effects, Member WorktreeIntegration effects
+     , Member Commands effects, Member Watches effects, Member Jev effects
      , Member (ActorLocal (R.Message ReviewFlow)) effects)
   => Actor.EffectProfile (R.Message ReviewFlow) effects
   -> (Candidate -> WorktreeEvidence -> Eff effects (Either CheckSourceRefusal ()))

@@ -142,7 +142,7 @@ witnessWorker selection = witnessWorkerWith selection A.NoTools
 
 -- | Splice additional math tools alongside submit and finish.
 witnessWorkerWith :: forall w f extra.
-  (KnownFamily f, FromJSON w, ToJSON w, A.JsonSchema w, A.HasInstalledAgentApi extra Jig.MathEffects)
+  (KnownFamily f, FromJSON w, ToJSON w, A.JsonSchema w, Spec (WitnessTools w extra) Jig.MathEffects)
   => Model f -> extra (A.AsServerT (Eff Jig.MathEffects))
   -> Text -> Text -> (w -> Either Text Text) -> Worker f
 witnessWorkerWith selection tools description =
