@@ -129,11 +129,14 @@ Edit ordinary `.hs` definitions and workspace prompts, call that field, and read
 its typed receipt before relying on the new generation. Saving alone does not
 activate a draft. Source, tools and workspace prompts publish together.
 
-`also_check` adds modules to validation. `accept_cache_invalidation` defaults to
-false: an incompatible tool surface is refused with its diff. Explicitly setting
-it to true permits supported tool additions, removals, renames, reordering and
-schema changes, after validation of the next provider request. Authority checks,
-typed actor protocols and provider schema restrictions still apply.
+`also_check` adds modules to validation. You can insert a tool anywhere in
+the record or reorder fields by default. Each existing wire name must keep its
+declaration, including description, schemas, scheduling and effect keys. The
+next model request sees the new order, which can invalidate the provider cache.
+The receipt includes moved names in `surfaceChanged`. For removals, renames or
+edits to existing declarations, review the diff before setting
+`accept_cache_invalidation` to true. Authority checks, typed actor protocols and
+provider schema restrictions still apply.
 
 Only an admitted synchronous hosted invocation can use `Reload`. Synchronous
 notebook cells and ordinary `Sync` function fields share this owner; asynchronous
@@ -143,9 +146,18 @@ is the compatible-only Haskell operation in a synchronous notebook or handler, a
 `reloadSourceWith` accepts typed options. Synchrony alone does not grant source
 ownership. Captured-only actors remain pinned.
 
-Changed configuration creates a fresh notebook; unchanged configuration preserves
-bindings. Keep durable definitions in `.hs` files. Reload preserves conversation,
-resources and published memory context, and does not rerun startup or refresh memory.
+By default reload preserves the notebook or refuses publication. Existing
+closures keep their captured code. If a changed module prevents preserving
+a binding or declaration, review `NotebookResetRequired` before setting
+`reset_notebook` to true. Check the receipt for `NotebookPreserved` or
+`NotebookReset`. After a reset, re-import modules and recreate bindings.
+Conversation and published memory persist. Reload does not rerun startup or
+refresh memory.
+
+If dependent work blocks publication, inspect its status and let it settle.
+The host refuses `force: true` even when you permit a notebook reset or
+cache invalidation.
+
 Preparation failure, refused surface changes or typed actor protocols, cancellation
 before commit, and stale candidates retain the previous generation. A confirmed
 commit with a projection repair warning is committed; uncertain state requires

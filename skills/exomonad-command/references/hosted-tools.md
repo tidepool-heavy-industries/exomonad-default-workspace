@@ -19,12 +19,14 @@ a bounded tool, explicitly transfer unfinished work before returning it.
 `Cmd.run` preserves the continuation until terminal completion; choose that
 ordinary suspended computation when later actions depend on its result.
 
-Schemas and dispatch derive from the same Haskell record. The declared surface
-comes from the authored tools record. Edit source and call its synchronous reload
-field to publish source, tools and workspace prompts together. Shipped editable
-specs name that field `reload`; its name is not reserved. Changed generations reset
-notebook bindings; unchanged reload preserves them. Surface changes refuse by
-default with a diff; `accept_cache_invalidation: true` explicitly permits supported
-changes after provider validation. Runtime grants and typed actor protocols still
-apply. Existing work and children retain their issued generation; editing a child
-checkout does not update previously issued work.
+Schemas and dispatch derive from the same Haskell record. Edit source and call
+its synchronous reload field to publish source, tools and workspace prompts
+together. Shipped editable specs name that field `reload`. Reload preserves
+bindings or refuses unless you permit a reset with `reset_notebook`.
+You can add or reorder tools by default. To remove, rename or edit a declaration,
+review the diff before setting `accept_cache_invalidation` to true.
+If dependent work blocks publication, inspect its status and let it settle.
+The host refuses `force: true`.
+Provider validation, runtime grants and typed actor protocols still apply.
+Existing work and children retain their issued generation. Editing a child
+checkout does not update issued work.
