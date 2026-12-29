@@ -16,7 +16,7 @@ Availability of the names below:
 
 - **Shipped** — in every Exomonad cell: `R.definition`, `R.start`, `R.client`,
   `R.send`, `R.call`, `R.on`, `R.settlement`, `R.progress`, `R.lifecycle`,
-  `Cmd.completion`, `R.self`, `R.sender`, `R.finish`,
+  `R.command`, `R.self`, `R.sender`, `R.finish`,
   `R.forwardResult`, `request`, `requestWithProgress`, `Request`, `LocalEffects`, `ActorSpec`,
   `Handler`, `Actor.Selected`, `knownEffects`, `Replies`, `Actor`,
   `Notifications`.
@@ -73,7 +73,7 @@ display count
 This block assumes `worker :: Request (Outcome Candidate)` from the current
 session. `R.progress p` carries `ProgressState progress`; `R.settlement request`
 carries the exact typed terminal result, including failure and execution evidence.
-`Cmd.completion job` carries `Cmd.CommandResult` for a command owned by the
+`R.command job` carries `Cmd.CommandResult` for a command owned by the
 creator. It retains completion for a late collector. Route the result, including
 its cleanup evidence, rather than waking a model to poll command status.
 Issue `R.progress`, `R.settlement`, `R.start`, and `R.finish`
