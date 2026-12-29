@@ -89,7 +89,7 @@ runCommandCase
   => Eff effects (J.Response (J.Packet (EvidencePacket Diagnostic) J.Answers))
 runCommandCase = J.ask commandState commandPacket
 
--- Exact spans already present at the shared package's baseline commit.
+-- Historical source quoted verbatim at the cited commit, including its command API.
 reviewEvidence :: [Evidence ReviewSource]
 reviewEvidence =
   [ Evidence "budget" "eb73928 Project/RetainedEvidence.hs lines 19-22"
@@ -102,12 +102,12 @@ reviewEvidence =
       (ReviewSource "eb73928" "Project/RetainedEvidence.hs" "19-22")
   , Evidence "page" "eb73928 Project/RetainedEvidence.hs lines 53-58"
       (Text.unlines
-        [ "readStream :: (Member Commands effects, Member Abort effects) => Cmd.Job -> Cmd.CommandStream -> Int -> Eff effects StreamEvidence"
+        [ "readStream :: Member Commands effects => Cmd.Job -> Cmd.CommandStream -> Int -> Eff effects StreamEvidence"
         , "readStream job stream limit = go 0 limit []"
         , "  where"
         , "    go offset remaining pages = do"
         , "      let requested = min 65536 remaining"
-        , "      response <- tryAs @Cmd.CommandError $ Cmd.readPage job stream (Cmd.OutputSlice offset requested)"
+        , "      response <- Cmd.tryPage job stream (Cmd.OutputSlice offset requested)"
         ])
       (ReviewSource "eb73928" "Project/RetainedEvidence.hs" "53-58")
   , Evidence "result" "eb73928 Project/RetainedEvidence.hs lines 37-42"
