@@ -25,12 +25,9 @@
 -- library; the logic is in @Jev.Core@, which this workspace pins through its
 -- own @flake.nix@ and never copies.
 --
--- Every declaration below is a type alias fixing the value type or a name
--- bound to its generic counterpart at that type. There is no logic to keep in
--- step, and a signature that drifts from the one it specialises is a compile
--- error on this line. The aliases alone would not do: they cannot fix the
--- value type of a top-level binding written without a signature, which is how
--- a notebook cell is written.
+-- The signatures fix the value type even for a notebook binding written
+-- without a signature. The collection helpers compose the same queries and
+-- policy decisions, leaving occurrence identity and decoding with Jev.Core.
 --
 -- A packet is written once from its questions and its type is inferred. A
 -- cell is a packet of one and two packets join, so there is nothing to
@@ -90,7 +87,7 @@ module Jev.Operators
     -- * Recording and replay: the same operation split
   , Prepared, prepare, executePrepared, request, decode, mapResponse, responsePreview, rawUsage
     -- * Composable observations
-  , Query, question, packet, scope, at, assessment
+  , Query, question, packet, scope, at, assessment, assessEach, traverseDoubts
   , PreparedQuery, prepareQuery, queryGroups, runQuery, runQueryWith, executeQuery, replayQuery
   , Evaluation, result, observations, recordings, evaluationPreview
   , RequestGroup (..), Occurrence (..), Observation (..), Recording (..)
@@ -541,6 +538,24 @@ at = Core.at
 
 assessment :: (input -> State t) -> (State t -> Query output) -> Star (Core.Query Value) input output
 assessment = Core.assessment
+
+-- | Keep the input beside its answer, including any payload that stays local.
+-- Query numbers occurrences even for repeated inputs and identical labels.
+-- Traversing a Map retains its keys without sending them to the provider.
+assessEach :: Traversable t => (a -> Query b) -> t a -> Query (t (a, b))
+assessEach askOne = traverse (\row -> (,) row <$> askOne row)
+
+-- | Follow up only on policy doubts, keeping the reason beside each result.
+-- A settled choice to seek more evidence remains a settled choice. With
+-- Query as the applicative, a collection with no doubts needs no host call.
+traverseDoubts :: (Traversable t, Applicative f)
+  => (a -> Doubt -> f b)
+  -> t (a, Either Doubt (Settled p r))
+  -> f (t (a, Either (Doubt, b) (Settled p r)))
+traverseDoubts follow = traverse visit
+  where
+    visit (row, Left reason) = (\answer -> (row, Left (reason, answer))) <$> follow row reason
+    visit (row, Right settled) = pure (row, Right settled)
 
 prepareQuery :: Model -> Query a -> Either PrepError (PreparedQuery a)
 prepareQuery = Core.prepareQuery

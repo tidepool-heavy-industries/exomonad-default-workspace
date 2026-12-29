@@ -6,8 +6,14 @@ module Project.JevChecks (investigation, reflex) where
 
 import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
 import qualified Data.Text as Text
+import Examples.JevComposedWorkflow (assessEvidence)
+import qualified Jev.Operators as J
+import Project.EvidencePattern (Evidence (..), EvidenceSelection (..))
+import qualified Project.Search as Search
+import Tidepool.Aeson.Value (Value, object, (.=))
 import Tidepool.Check
 
 import Project.Checks (script)
@@ -16,6 +22,7 @@ import Project.Reflex
 
 investigation :: Member RecipeCheck effects => Eff effects ()
 investigation = do
+  checkAssessments
   let nonExhaustive = Text.unlines
         [ "error[E0004]: non-exhaustive patterns: `None` not covered"
         , " --> src/main.rs:136:67"
@@ -92,6 +99,56 @@ investigation = do
     "\"CommandExited 0\" `T.isInfixOf` cleanReport && not (\"git grep\" `T.isInfixOf` cleanReport)"
   assertCell owner "large retained stream reports its recovery offset and preserves the other stream"
     "all (\\s -> s `T.isInfixOf` clippedReport) [\"StreamBudgetReached\", \"offset=65536\", \"retained-other-stream\"]"
+
+-- Use the actual wire decoder with answers deliberately supplied in reverse.
+-- Equal evidence can carry different local payloads even within one request.
+checkAssessments :: Member RecipeCheck effects => Eff effects ()
+checkAssessments = do
+  let passage = Search.Passage "file" 8 "same excerpt"
+      intent = "locate the declaration"
+      groups query = J.queryGroups <$> J.prepareQuery J.jevLatest query
+      rows = Map.fromList [(n, Evidence "passage" "file:8" "same excerpt" n) | n <- [9, 5, 2 :: Int]]
+      response = object
+        [ "model" .= ("fixture" :: Text.Text)
+        , "answers" .= object
+          [ "2.useful" .= choice "passage" 0.90 0.05 0.05
+          , "1.useful" .= choice "insufficient" 0.05 0.05 0.90
+          , "0.useful" .= choice "passage" 0.56 0.43 0.01 ] ]
+  check "overlapping searches keep both occurrences of one address"
+    (case groups (Search.passagesQuery intent [passage, passage]) of
+      Right [group] -> map J.occurrenceIndex (J.groupOccurrences group) == [0, 1]
+      _ -> False)
+  check "an empty passage list needs no Jev request"
+    (case groups (Search.passagesQuery intent []) of Right [] -> True; _ -> False)
+  let replay = do
+        ready <- either (Left . show) Right (J.prepareQuery J.jevLatest (assessEvidence J.careful intent rows))
+        case J.queryGroups ready of
+          [group] -> either (Left . show) Right (J.result (J.replayQuery ready
+            [J.Recording (J.groupRequest group) (J.groupOccurrences group) (Right response)]))
+          _ -> Left "expected one shared-state question group"
+      follow row _ = ([evidenceValue row], evidenceValue row)
+  check "only policy doubts reach the referee, and keys and confident insufficiency survive"
+    (case replay of
+      Left _ -> False
+      Right assessed ->
+        let (visited, revised) = J.traverseDoubts follow assessed
+        in visited == [2] && case Map.toAscList revised of
+          [(2, (_, Left (J.Doubt (J.NearTie _ _) _, 2))), (5, (_, Right short)), (9, (_, Right hit))] ->
+            J.settledValue short == InsufficientEvidence &&
+            J.settledValue hit == Selected (Evidence "passage" "file:8" "same excerpt" 9)
+          _ -> False)
+  check "a second query with no doubts sends nothing"
+    (case replay of
+      Right assessed -> case groups (J.traverseDoubts
+        (\_ _ -> Search.passagesQuery intent [passage]) (Map.delete 2 assessed)) of
+        Right [] -> True
+        _ -> False
+      Left _ -> False)
+  where
+    choice :: Text.Text -> Double -> Double -> Double -> Value
+    choice winner yes no short = object
+      [ "type" .= ("choice" :: Text.Text), "choice" .= winner, "confidence" .= (0.95 :: Double)
+      , "probabilities" .= object ["passage" .= yes, "none" .= no, "insufficient" .= short] ]
 
 reflex :: Member RecipeCheck effects => Eff effects ()
 reflex = do

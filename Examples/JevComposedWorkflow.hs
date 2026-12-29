@@ -53,6 +53,16 @@ observeBatch :: Member Jev effects
   => Text -> [Continuation effects] -> Eff effects (J.Evaluation (BatchAnswer effects))
 observeBatch intent = J.runQuery . batchQuestions intent
 
+-- Compare each source against one shared intent. Two occurrences of the
+-- same source get distinct question paths and retain their own local payloads.
+assessEvidence :: Traversable t => J.Policy p -> Text -> t (Evidence a)
+  -> J.Query (t (Evidence a, Either J.Doubt (J.Settled p (EvidenceSelection a))))
+assessEvidence policy intent = J.assessEach assess
+  where
+    world = J.state (#intent J.:= intent)
+    assess row = settleEvidence policy <$> J.question world #useful
+      (evidenceQuestion (defaultCriteria intent) describeEvidence [row])
+
 -- Includes zero-mass alternatives and the original typed evidence/action rows.
 -- The returned weights are reported masses; normalize explicitly if needed.
 fullDistribution :: J.Chosen (EvidenceAlternatives a) -> J.Weights (EvidenceSelection a)
