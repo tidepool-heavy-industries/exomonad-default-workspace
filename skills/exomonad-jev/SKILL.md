@@ -38,16 +38,15 @@ workflow helpers.
 `import qualified Jev.Operators as J` is in scope; `:=` and `:&` read
 unqualified.
 
-`J.ask1 state question` asks one; `J.ask state packet` asks a whole packet in
-one round trip. Both return a typed Jev call error or a response. Use
-`J.answers response` to project the answer payload; retain the response when
-you need its model, usage or diagnostics. Read the typed error and fall back
-to your own policy; never retry blindly.
+`J.ask1 state question` asks one question. `J.ask state packet` asks a whole
+packet in one round trip. Both return a `J.Response`. Use `J.answers response`
+to project the payload and retain the response for its model, usage and
+diagnostics. To recover from a call failure, use
+`tryAs @(J.JevError J.JevCallError)` around the call or a whole traversal.
 
 `ask1` takes an unlabeled question, and `answers` is that question's answer.
 `ask` takes a labeled packet, and `answers` has those labels. `each` retains
-pairs of the original row and that row's answers. Handle the returned `Either`
-before consuming a successful response's answers.
+pairs of the original row and that row's answers.
 
 Call errors retain preparation, typed host cause, and response decoding as
 separate cases. A circuit-open result includes its retry delay; client setup
@@ -73,20 +72,12 @@ A prepared call fixes its model and input. Reuse a question value across
 contrasting inputs, preparing each input separately; the existing prepared
 request does not change when another input is constructed.
 
-Return the typed response from a composition when later cells need it. For
-example, end the successful and failed branches with the original `result`
-after displaying small projections, then bind that result in the notebook.
-`fmap J.usage result` observes metadata later; `fmap J.answers result` projects
-the answers explicitly. Ending with only `display` retains the display handle,
-not the response.
+Bind the original response so later cells can reuse it. Read `J.usage response`
+or apply several policies to `J.answers response`. Calling `display` returns a
+display handle. Asking again issues another request.
 
-Keep observation functions independent of presentation: return their typed
-response and require only `Member Jev effects` when that is their only effect.
-The caller can display it, apply several policies, or pass it to another
-function. Those operations reuse the same judgment. A new call belongs after
-changed evidence or a changed question, or when another service observation is
-deliberately wanted.
-
+An observation function using `J.ask` needs `Member Jev effects` and
+`Member Abort effects`. Its caller chooses whether to display the response.
 
 ## Compose assessments and revise reflexes
 
@@ -167,7 +158,7 @@ let packet =
       #enough := J.noul "Is a 20-line preview enough to judge each file, or does judging need the whole file?"
         :& #worth_reading := J.each fst (\(n, p) -> #keep := J.noul ("Worth reading " <> n <> " in full for this review? Its first 20 lines are:\n" <> p)) previews
 answer <- J.ask (J.state (#task := ("triage files before a focused review" :: Text))) packet
-display (fmap (\r -> (r.enough.yes, [(n, s.keep.yes) | ((n, _), s) <- r.worth_reading])) answer)
+display (answer.enough.yes, [(n, s.keep.yes) | ((n, _), s) <- answer.worth_reading])
 ```
 
 `J.state` takes a field packet written exactly as a question packet is, each
@@ -309,7 +300,7 @@ let triage = J.choice "Which failure pattern matches `stderr_excerpt`?"
         J..| J.alt #bad_invocation "`stderr_excerpt` reports an unknown flag, invalid argument, or missing local input path" "inspect command arguments"
         J..| J.alt #assertion_failure "`stderr_excerpt` shows a test assertion mismatch, panic backtrace, or compiler diagnostic" "open the failing location"
         J..| J.alt #insufficient_evidence "`stderr_excerpt` is empty or truncated before any error line" "read the full stderr stream")
-answer <- J.ask1 (J.state (#command := ("fetch-fixture" :: Text) :& #stderr_excerpt := stderrExcerpt)) triage
+answer <- tryAs @(J.JevError J.JevCallError) $ J.ask1 (J.state (#command := ("fetch-fixture" :: Text) :& #stderr_excerpt := stderrExcerpt)) triage
 display (case answer of
   Left err -> "jev unavailable: " <> T.pack (show err)
   Right response ->
@@ -353,7 +344,7 @@ let runners =
       [ ("rerun_one", "The output names exactly one failing test in one target", either (const "rerun unavailable") id . Cmd.stdout <$> Cmd.run (Cmd.withArguments [failing] [bash|echo "would rerun $1"|]))
       , ("rerun_suite", "The output names failures in more than one target", either (const "suite unavailable") id . Cmd.stdout <$> Cmd.run [bash|echo "would rerun the suite"|])
       ]
-answer <- J.ask1 (J.state (#test_output := ("FAIL [ 0.2s] tidepool-runtime session::retry_is_bounded" :: Text)))
+answer <- tryAs @(J.JevError J.JevCallError) $ J.ask1 (J.state (#test_output := ("FAIL [ 0.2s] tidepool-runtime session::retry_is_bounded" :: Text)))
   (J.choice "Which prepared continuation matches this test output?"
     (J.alt #inspect_by_hand "The output names neither a single test nor a target" (pure ("reading the failure by hand" :: Text))
       J..| J.many #rerun (\(k, _, _) -> k) (\(_, w, _) -> w) runners))
@@ -379,7 +370,8 @@ let packet =
         :& #per := J.each fst (\(k, d) -> #relevant := J.noul ("Is " <> k <> " (" <> d <> ") on the path the timeout takes?")) candidates
         :& #fixed := J.noul "Given that the retry loop changed yesterday, is the timeout already fixed?"
 answer <- J.ask (J.state (#failure := ("fetch times out after 3 retries" :: Text))) packet
-display (fmap (\r -> let a = J.answers r in (either (.why) (J.settledValue) (J.takenUnder J.lenient a.best), [(k, s.relevant.yes) | ((k, _), s) <- a.per], a.fixed.yes)) answer)
+let a = J.answers answer
+display (either (.why) J.settledValue (J.takenUnder J.lenient a.best), [(k, s.relevant.yes) | ((k, _), s) <- a.per], a.fixed.yes)
 ```
 
 When several items may each qualify, ask one `noul` per item with `J.each`, not
@@ -480,7 +472,7 @@ effects. An event can update accumulated findings, ask which hypothesis to pursu
 and launch a typed agent request whose reply becomes another event. This makes
 adaptive orchestration an authored program. Add the effect type to the
 row (`import Tidepool.Effects.Core (Jev)`, then
-`LocalEffects MyActor '[Replies, Actor, Notifications, Jev]`) and call it from
+`LocalEffects MyActor '[Replies, Actor, Notifications, Jev, Abort]`) and call it from
 the handler exactly as in a cell. The row is checked against the launching
 actor's ceiling, so a handler cannot acquire judgment its creator does not have.
 
@@ -494,7 +486,7 @@ Not executable on its own: it needs a live child to observe.
 
 ```haskell
 let classify :: Text -> Handler [(Text, Text)] MyEffects (); classify output = do
-      answer <- J.ask1 (J.state (#check_output := output))
+      answer <- tryAs @(J.JevError J.JevCallError) $ J.ask1 (J.state (#check_output := output))
         (J.choice "Which statement describes `check_output`?"
           (J.alt #formatting "`check_output` contains a formatting diff and no test failure" ("run the formatter" :: Text)
             J..| J.alt #lint "`check_output` names a lint by its rule name and no test fails" "fix the named lint"
