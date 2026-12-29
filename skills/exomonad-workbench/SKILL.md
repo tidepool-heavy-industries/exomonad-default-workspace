@@ -12,13 +12,17 @@ owned captures retain their receipts. Inspect the outcome before retry.
 Consecutive declarations are mutually recursive. Items follow source order;
 later declaration groups and statements can use earlier bindings. Expressions and
 bindings retain typed values without automatic rendering; declarations and
-bindings persist into later cells in the same notebook generation. The authored
-synchronous reload field publishes source, tools and workspace prompts together;
-additive reload preserves live notebook bindings, closures and running workers
-by default, while incompatible changes refuse publication unless you explicitly
-pass `reset_notebook: true`. Call that field or use `reloadSource []` in a
-synchronous notebook. Surface changes require explicit cache-invalidation
-approval; see `.exomonad/workspace/skills/exomonad-agent-spec/SKILL.md`.
+bindings persist into later cells in the same notebook generation. The authored synchronous reload field publishes source, tools and workspace
+prompts together across three independent consent axes: (1) additive reloads
+preserve live notebook bindings and closures by default, while incompatible
+notebook changes refuse publication unless you explicitly pass
+`reset_notebook: true`; (2) adding or reordering tools is allowed by default,
+while removing, renaming, or changing existing tool declarations requires
+explicit `accept_cache_invalidation: true`; (3) existing workers and issued
+requests keep their captured generation, publication is blocked only where
+continued supervision/custody cannot be guaranteed, and `force: true` is
+refused. Call that field or use `reloadSource []` in a synchronous notebook;
+see `.exomonad/workspace/skills/exomonad-agent-spec/SKILL.md`.
 Keep reusable definitions in ordinary `.hs` files. Reload does not refresh memory
 or rerun startup. Use `display value` for bounded structured output directly;
 `Map`, `Set`, records and sums render natively without `display (show value)`.
