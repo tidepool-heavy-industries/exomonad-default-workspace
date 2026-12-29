@@ -53,10 +53,12 @@ value is accepted. They never use a
 head/tail preview. Positions are original bytes, even for lossy UTF-8.
 None of these operations reruns the command. A finished nonzero exit is a command
 result; inspect its diagnostics. Terminal receipts always show cleanup separately.
-Running or queued means the same job remains
-owned. Do useful independent work or route completion rather than repeatedly
-polling through model turns. `Cmd.completion` is an actor EventSource, not an Await
-value for `watch`; see the routing example linked below.
+For one wait over a command and an agent request, use
+`await (eitherOf (result pending) (Cmd.completion job))`. The first terminal
+branch wins, including failure. The loser keeps its lifetime. If you may return
+while a job is running, transfer it with `Cmd.detach` first or choose
+`Cmd.background` for a completion notice. A record actor subscribes to
+`R.command job` for ongoing handling.
 
 The updated workspace package includes this compiled staged background example
 at `.exomonad/workspace/checks/background-command-example.hs` (template source:
@@ -102,33 +104,29 @@ completion routing. `Cmd` is `Tidepool.Command`; `bash`, `withMemory`, `MiB`,
 `GiB` and qualified Text as `T` are loaded:
 
 ```haskell
-result <- Cmd.run [bash|git status --short|]
-let changed = T.lines <$> Cmd.stdout result
+statusReport <- Cmd.run [bash|git status --short|]
 ```
 
-An unbound command statement shows its observation. A command result bound in a
-cell shows a compact job, exit-status and stream-byte summary; the complete
-observation remains available through the binding. Displaying or reading it
-again does not execute the command.
-Inside an effectful block, `print value` emits bounded `Display` output in execution
-order, including output before a later failure. It uses the existing Console effect;
-it is not Prelude's `Show`-based IO print. State-machine actors log this output without
-waking a model. Large values still need projections or explicit pages.
+Bind the command result to retain its observation across cells. Use
+`display statusReport` for bounded structured output or display a projection.
+Displaying or reading it again does not execute the command. The display
+handle lets you expand omitted fields. Inside an effectful block, explicit
+output appears in execution order, including before a later failure.
 Use `Cmd.quiet action` when an unbound command's observation is unnecessary, or
 when suppressing routine presentation inside a larger effectful computation.
 Quiet is scoped to that action and does not hide a stopped computation or its
 recovery receipt. Nonzero process exits remain in the retained result.
 
 ```haskell
-let changed = T.lines <$> Cmd.stdout result
-changed
+let changed = T.lines <$> Cmd.stdout statusReport
+display changed
 ```
 
 `Cmd.stdout` purely extracts complete stdout from exit zero, or an explicit issue.
 It never waits, reads more, reruns, or substitutes empty text. Stderr completeness
-and cleanup are separate. `Cmd.decodeWith (Cmd.asJSON @Value) (Cmd.stdout result)`
+and cleanup are separate. `Cmd.decodeWith (Cmd.asJSON @Value) (Cmd.stdout statusReport)`
 decodes JSON; ordinary Text supports `T.lines`, filtering and other composition.
-If capture is incomplete, `Cmd.readStdout (Cmd.job result)` explicitly reads
+If capture is incomplete, `Cmd.readStdout (Cmd.job statusReport)` explicitly reads
 complete retained stdout, or reports why it is unavailable. Repeated `await`
 is not a way to enlarge capture.
 
@@ -157,7 +155,7 @@ variables or backticks. Bash retains ordinary exit/pipeline semantics; choose
 
 ```haskell
 let preview path = Cmd.withArguments [path] [bash|sed -n '1,20p' -- "$1"|]
-Cmd.describe (preview "a path; not shell syntax")
+display (Cmd.describe (preview "a path; not shell syntax"))
 ```
 
 `Cmd.argv [program,arg1,arg2]` bypasses Bash. `Cmd.inDirectory` and
@@ -188,23 +186,25 @@ e.g. `job <- Cmd.start (withMemory (GiB 8) [bash|cargo build|])`.
 `start` returns immediately; admission queues automatically. Memory is a hard
 limit and admission weight. `traverse Cmd.run commands` runs sequentially to
 terminal completion. To start all first, retain `jobs <- traverse Cmd.start commands`,
-then collect with `traverse Cmd.await jobs` in the same invocation. Collection
-follows input order; nonzero exit does not cancel siblings. For work across
+then use `await (traverse Cmd.completion jobs)` for one wait returning
+`CommandCompletion` values in input order. Each includes the job ID, command,
+source when requested, outcome and cleanup. For bounded output captures,
+`traverse Cmd.await jobs` observes each job in turn. A nonzero exit does
+not cancel siblings. For work across
 invocations use `Cmd.background` or explicit `Cmd.detach`; cancellation of an
 owned invocation stops its unfinished commands.
 `Cmd.cancel job` requests cancellation; status/await reports outcome and cleanup.
 Live handles do not promise recovery after host restart.
 
-Completed results capture up to 1 MiB per stream. Automatic display has a shared
-64 KiB budget per Haskell tool response; shortening display does not discard captured
-data. `inspectFull` also has a display allowance; use pages or Haskell projections
+Completed results capture up to 1 MiB per stream. Display limits preserve
+captured data. `inspectFull` also has a display allowance; use pages or Haskell projections
 for larger values. Foreground observations skip fully displayed pages; shortened captures remain
 available for explicit navigation. Explicit reads do not consume output. Read without executing again:
 
 ```haskell
-page <- Cmd.output (Cmd.job result)
+page <- Cmd.output (Cmd.job statusReport)
 let relevant = filter (T.isInfixOf "error") (T.lines (Cmd.pageText page))
-relevant
+display relevant
 next <- Cmd.next page
 ```
 
@@ -225,7 +225,7 @@ or longer-lived evidence. Partial text is diagnostic data, not complete JSON.
 `Cmd.withStdin` provides a pipe; `Cmd.withTerminal` provides a PTY initially sized
 to the owning TUI. Retain the job for `Cmd.sendInput`, `Cmd.closeInput` and
 `Cmd.resize`. PTYs use terminal EOF input instead of `closeInput`.
-`Cmd.completion job :: R.EventSource Cmd.CommandResult` supplies one retained
+`R.command job :: R.EventSource Cmd.CommandResult` supplies one retained
 terminal event, including attachment after completion. To continue automatically:
 
 1. Capture the original job in the handler; the event contains outcome and

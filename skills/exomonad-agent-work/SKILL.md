@@ -49,6 +49,12 @@ decisions, so a losing branch cannot later change a selected result. Settlement
 projections expose failures as values when a collector must report every outcome.
 Progress is an independent typed observation and does not replace the final reply.
 
+Race a native command against a reply with
+`await (eitherOf (result pending) (Cmd.completion job))`. Already terminal
+ties prefer the left. Keep the losing handle for a later wait and detach
+unfinished invocation-owned commands before returning if they must survive.
+Use `R.command job` for record-actor events.
+
 Use `withScope` for a runtime-owned delimiter. The callback receives its opaque
 scope, and each resource joins only when its options explicitly use
 `InScope scope`. Default ownership is unchanged. Scope results preserve the
