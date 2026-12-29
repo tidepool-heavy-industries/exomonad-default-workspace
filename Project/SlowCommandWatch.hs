@@ -128,7 +128,7 @@ watchSlowCommand owner context job thresholdMilliseconds diagnosticCharacters re
                                 ]
                               R.modify' (\state -> state
                                 { slowAlert = Just (SlowAlert beforeNotice diagnostic receipt) })
-          , slowCompleted = R.on (Cmd.completion job) $ \result ->
+          , slowCompleted = R.on (R.command job) $ \result ->
               R.modify' (\state -> state { slowCompletion = Just result })
           }
     actor <- R.start specification

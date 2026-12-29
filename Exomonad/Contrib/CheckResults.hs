@@ -127,7 +127,7 @@ checkDefinition delivery runs =
       { checkState = CheckState [CheckEntry name run Nothing | (name, run) <- runs] [] Nothing
       , checkSnapshot = \() -> R.get
       , checkCompletions = R.on (mconcat
-          [fmap (\receipt -> (name, run, receipt)) (Cmd.completion job)
+          [fmap (\receipt -> (name, run, receipt)) (R.command job)
           | (name, run) <- runs, let job = runJob run]) completed
       }
   where

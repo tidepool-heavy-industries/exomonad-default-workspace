@@ -591,7 +591,7 @@ startCommand work _ = do
     Left issue -> commit (problem (Cmd.renderCommandError issue) (record (CommandRefusal issue) state))
     Right running@(Job ident) -> do
       self <- R.self @Controller
-      subscribed <- R.attach (completed self) (Cmd.completion running)
+      subscribed <- R.attach (completed self) (R.command running)
       let observed = withSnapshot (\snap -> snap
             { command = Just (Command ident Nothing Nothing Nothing) }) state
       case subscribed of
