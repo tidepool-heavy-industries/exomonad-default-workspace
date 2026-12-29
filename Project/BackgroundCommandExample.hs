@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 
 -- | Await one retained command job and project its execution evidence.
@@ -9,6 +10,7 @@ module Project.BackgroundCommandExample
   , awaitCommandEvidence, completionProjection
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Tidepool.Agent.Watch (Watches)
 import qualified Tidepool.Command as Cmd
@@ -36,10 +38,10 @@ data CompletionProjection = CompletionProjection
 
 -- | Suspend this tool continuation on the original job, then read its
 -- retained output. The command owner retains evidence independently of cells.
-awaitCommandEvidence :: (Member Commands effects, Member Watches effects) => Cmd.Job -> Eff effects CompletionEvidence
+awaitCommandEvidence :: (Member Commands effects, Member Abort effects, Member Watches effects) => Cmd.Job -> Eff effects CompletionEvidence
 awaitCommandEvidence job = do
   result <- Cmd.quiet (Cmd.await job)
-  capture <- Cmd.readCommand job
+  capture <- tryAs @Cmd.OutputIssue $ Cmd.readCommand job
   pure (CompletionEvidence (Cmd.commandResult result) capture)
 
 completionProjection :: Cmd.Job -> CompletionEvidence -> CompletionProjection

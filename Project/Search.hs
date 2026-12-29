@@ -8,6 +8,7 @@ module Project.Search
   , referDoubts, refereeReceipts
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad (forM)
 import Control.Monad.Freer (Eff, Member)
 import Data.List (mapAccumL)
@@ -30,7 +31,7 @@ data Passage = Passage
   } deriving Show
 
 -- Keep every passage, including its exact address; searches reuse these values.
-load :: (Member Commands effects, Member Watches effects) => [Text] -> Eff effects (Either Text [Passage])
+load :: (Member Commands effects, Member Abort effects, Member Watches effects) => [Text] -> Eff effects (Either Text [Passage])
 load paths = do
   files <- forM paths $ \file -> do
     result <- Cmd.quiet (Cmd.run (Cmd.argv ["cat", "--", file]))

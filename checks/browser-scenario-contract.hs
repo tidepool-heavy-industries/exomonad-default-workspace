@@ -7,7 +7,8 @@
 -- unexpected command effect, including background starts and timed observations.
 module Main (main) where
 
-import Control.Exception (ErrorCall, Exception, throwIO, try)
+import Tidepool.Abort (Abort, tryAs)
+import Control.Exception (Exception, throwIO, try)
 import Control.Monad (forM_, unless)
 import Control.Monad.Freer (Eff, interpretM, runM)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -20,7 +21,7 @@ import Tidepool.Command.Types (Job (..))
 import Tidepool.Effects.Core (Commands (..))
 import Tidepool.Agent.Reply.Internal (ReplyError (..))
 import Tidepool.Agent.Watch.Internal
-  ( Watches (..), AwaitPlan (..), AwaitNode (..), AwaitDependency (..)
+  ( AwaitError (..), Watches (..), AwaitPlan (..), AwaitNode (..), AwaitDependency (..)
   , AwaitDecision (..), RawWatchObservation (..), ForgetWatchOutcome (..) )
 
 data Step
@@ -36,12 +37,15 @@ type TerminalFixture = (Cmd.CommandResult, Either Cmd.CommandError Cmd.CommandOu
 
 data CompletionPhase = Waiting | Ready | Projected | Released deriving (Eq)
 
-execute :: [Step] -> Eff '[Commands, Watches, IO] value -> IO value
+unexpectedAbort :: Abort value -> IO value
+unexpectedAbort _ = throwIO (ProtocolFailure "unexpected abort")
+
+execute :: [Step] -> Eff '[Abort, Commands, Watches, IO] value -> IO value
 execute expected action = do
   remaining <- newIORef expected
   executeScript remaining action
 
-executeScript :: IORef [Step] -> Eff '[Commands, Watches, IO] value -> IO value
+executeScript :: IORef [Step] -> Eff '[Abort, Commands, Watches, IO] value -> IO value
 executeScript remaining action = do
   pending <- newIORef (Nothing :: Maybe (Text, TerminalFixture, CompletionPhase))
   let commandHandler :: Commands value -> IO value
@@ -103,7 +107,7 @@ executeScript remaining action = do
               pure WatchForgotten
             _ -> throwIO (ProtocolFailure "subscription released before projection")
         _ -> throwIO (ProtocolFailure "unexpected shared watch operation")
-  result <- runM (interpretM watchHandler (interpretM commandHandler action))
+  result <- runM (interpretM watchHandler (interpretM commandHandler (interpretM unexpectedAbort action)))
   steps <- readIORef remaining
   retained <- readIORef pending
   assert "all scripted effects occurred" (null steps && case retained of Nothing -> True; _ -> False)
@@ -149,7 +153,7 @@ focusedSpecFor scenario = do
   let handler :: Commands value -> IO value
       handler (CommandBackgroundWith command) = writeIORef captured (Just command) >> pure (Right "capture")
       handler _ = throwIO (ProtocolFailure "focused actor helper emitted unexpected effect")
-  started <- runM $ interpretM handler $ startFocusedIn (browserCheckout workspace)
+  started <- runM $ interpretM handler $ interpretM unexpectedAbort $ startFocusedIn (browserCheckout workspace)
     (focusedMemory resources) (browserFocusedSpec workspace scenario)
   assert "actor helper retains requested spec and job" $ case started of
     Right run -> runSpec run == browserFocusedSpec workspace scenario && runJob run == Job "capture"
@@ -290,16 +294,15 @@ main = do
           && case focusedEvidence result of Left _ -> True; _ -> False
         _ -> False
     _ -> False
-  refusalScript <- newIORef [Start prepareSpec (Right "preparation"), Wait "preparation" (Left ReplyUnauthorized)]
-  awaitRefused <- try (executeScript refusalScript $ runBrowserScenarios workspace resources [BrowserJourney])
-    :: IO (Either ErrorCall (Either BrowserRunIssue BrowserResult))
-  remainingRefusalSteps <- readIORef refusalScript
+  awaitRefused <- execute [Start prepareSpec (Right "preparation"), Wait "preparation" (Left ReplyUnauthorized)] $
+    tryAs (runBrowserScenarios workspace resources [BrowserJourney])
   assert "await service refusal fails continuation after the exact scripted start and refusal" $
-    null remainingRefusalSteps && case awaitRefused of Left _ -> True; _ -> False
-  protocolRejected <- try (try (execute [Start prepareSpec (Right "preparation"),
-    Wait "wrong-job" (Left ReplyUnauthorized)] $ runBrowserScenarios workspace resources [BrowserJourney])
-      :: IO (Either ErrorCall (Either BrowserRunIssue BrowserResult)))
-    :: IO (Either ProtocolFailure (Either ErrorCall (Either BrowserRunIssue BrowserResult)))
+    case awaitRefused of
+      Left (Cmd.ObservationAwaitError (AwaitRejected ReplyUnauthorized)) -> True
+      _ -> False
+  protocolRejected <- try (execute [Start prepareSpec (Right "preparation"),
+    Wait "wrong-job" (Left ReplyUnauthorized)] $ tryAs (runBrowserScenarios workspace resources [BrowserJourney]))
+    :: IO (Either ProtocolFailure (Either Cmd.ObservationError (Either BrowserRunIssue BrowserResult)))
   assert "wrong-job protocol failure cannot masquerade as expected await refusal" $
     case protocolRejected of Left _ -> True; _ -> False
   emptyRunner <- execute [] $ startFocusedScopedInWith [] (browserCheckout workspace) (focusedMemory resources) journey

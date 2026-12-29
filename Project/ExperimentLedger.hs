@@ -17,6 +17,7 @@ module Project.ExperimentLedger
   , replayChecks
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (isLeft, isRight)
 import Data.List (nub)
@@ -107,7 +108,7 @@ measure (Ticket route _) (Probe label value) = R.call route (Probe label (toJSON
 snapshot :: Member Actor e => Ticket -> Eff e Results
 snapshot (Ticket _ readAll) = successes <$> R.call readAll ()
 
-type Execution = R.LocalEffects Ledger '[Replies, Watches, Actor, Notifications, Commands]
+type Execution = R.LocalEffects Ledger '[Replies, Watches, Actor, Notifications, Commands, Abort]
 type Runner input obs = (ToJSON input, ToJSON obs, Eq obs)
 
 ledger :: (FromJSON input, Runner input obs)
@@ -160,7 +161,7 @@ admit plan who origin prior (Probe raw value)
         else Right (Admitted label value (toJSON normalized))
   where label = T.strip raw
 
-type Runs e = (Member Commands e, Member Watches e)
+type Runs e = (Member Commands e, Member Abort e, Member Watches e)
 type Pair obs = (Job, Job, obs)
 
 twice :: (Runs e, Eq obs) => Text -> Program input obs -> input -> Eff e (Either Text (Pair obs))

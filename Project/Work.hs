@@ -58,7 +58,7 @@ type CodingEffects = FsRead ': FsWrite ': WorkspaceEffects
 -- The lead and workers install the same policy with their own effect rows.
 type CodingRequirements effects =
   ( KnownToolEffects effects, ConcurrentEffects effects
-  , Member Commands effects, Member Watches effects, Member Console effects
+  , Member Commands effects, Member Abort effects, Member Watches effects, Member Console effects
   , Member Jev effects, Member Reflect effects, Member Replies effects
   , Member BoundWorktree effects, Member FsRead effects, Member FsWrite effects
   , Member Journal effects, Member Notifications effects, Member ActorContext effects )
@@ -228,7 +228,7 @@ reviewCommit model name base commit accept owned = requestReview model name $
 -- declared ownership. A command failure is unavailable evidence, never an
 -- empty passing diff.
 unownedPaths
-  :: (Member Commands effects, Member Watches effects)
+  :: (Member Commands effects, Member Abort effects, Member Watches effects)
   => GitOid -> GitOid -> [Text] -> Eff effects [Text]
 unownedPaths base candidate owned = do
   let range = renderGitOid base <> ".." <> renderGitOid candidate

@@ -7,6 +7,7 @@
 -- Like search_text, a hit is a navigation hint. Only browse opens a citation.
 module Project.CrossReferences (References, references, mentions, wireIndex, checks) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Char (isAlphaNum)
 import Data.Either (isLeft)
@@ -54,7 +55,7 @@ lookupSymbol name context key
 
 -- The joined identifier is a search seed. Only opened, verified lines count
 -- as evidence. Keep this index short enough to accompany the two claims.
-wireIndex :: (Member Commands e, Member Watches e) => Text -> Eff e Text
+wireIndex :: (Member Commands e, Member Abort e, Member Watches e) => Text -> Eff e Text
 wireIndex name = do
   hits <- either (pure . Left) L.execute (lookupSymbol name 0 "wire")
   let summary = either ("Lookup incomplete. " <>) id hits

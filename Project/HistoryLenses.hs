@@ -11,6 +11,7 @@ module Project.HistoryLenses
   , gitLog, commitHunk, lineHistory, blameLine
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import GHC.Generics (Generic)
@@ -49,7 +50,7 @@ data History mode = History
   , blame :: mode :- Sync (Call Origin Page)
   } deriving (Generic)
 
-history :: (Member Commands effects, Member Watches effects) => History (AsServerT (Eff effects))
+history :: (Member Commands effects, Member Abort effects, Member Watches effects) => History (AsServerT (Eff effects))
 history = History
   { git_log = presentWith (either id Slots.present) $ syncTool
       "Recent 20 commits from HEAD, optionally restricted to paths. Add pickaxe for a changed literal or grep for literal message text. Summaries replace git_history unless you name another slot."

@@ -23,7 +23,8 @@ module Project.Investigations
   ) where
 
 import Control.Monad (foldM, unless, when)
-import Control.Monad.Freer (Eff, Member, send)
+import Tidepool.Abort (Abort, tryAs)
+import Control.Monad.Freer (Eff, Member)
 import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -49,7 +50,7 @@ import Tidepool.Agent.Reply
 import qualified Tidepool.Command as Cmd
 import Tidepool.Command.Types (Job (..))
 import Tidepool.Effects.Core
-  ( Commands (CommandCancelWith, CommandStatusWith), FsRead, FsWrite, Reflect
+  ( Commands, FsRead, FsWrite, Reflect
   , WorktreeAllocation, BoundWorktree, WorktreeRegistry
   , GitOid (..), GitRef (..), WorktreeHandle (handleReceipt), WorktreeReceipt (sourceHead) )
 import Tidepool.Inspection.Display (Display (..), WorkbenchDisplay (..))
@@ -585,7 +586,7 @@ retireNext () = do
 
 startCommand :: Cmd.Command -> Submit -> Handler Base ()
 startCommand work _ = do
-  started <- Cmd.tryBackground work
+  started <- tryAs @Cmd.CommandError $ Cmd.background work
   state <- R.get
   case started of
     Left issue -> commit (problem (Cmd.renderCommandError issue) (record (CommandRefusal issue) state))
@@ -597,7 +598,7 @@ startCommand work _ = do
       case subscribed of
         Right () -> commit observed { job = Just running }
         Left issue -> do
-          result <- send (CommandCancelWith ident)
+          result <- tryAs @Cmd.CommandError (Cmd.cancel running)
           commit $ incomplete "Command completion unavailable after cancellation request."
             . problem (shown issue) . record (CommandStop running result)
             . record (SubscriptionRefusal issue) $ observed
@@ -612,7 +613,7 @@ onCommand receipt = do
       err <- readOutput running Cmd.Stderr
       -- Completion may precede release. Read the same job once, never wait.
       refreshed <- case Cmd.commandCleanup receipt of
-        Cmd.CommandRetained -> send (CommandStatusWith ident)
+        Cmd.CommandRetained -> tryAs @Cmd.CommandError (Cmd.status running)
         _ -> pure (Right (Cmd.CommandFinished receipt))
       let result = case refreshed of
             Right (Cmd.CommandFinished later)
@@ -632,9 +633,9 @@ onCommand receipt = do
 
 -- One small page per stream keeps handlers bounded for verbose commands.
 -- The original job remains available for explicit further reads.
-readOutput :: Member Commands e => Cmd.Job -> Cmd.CommandStream -> Eff e Output
+readOutput :: (Member Commands e, Member Abort e) => Cmd.Job -> Cmd.CommandStream -> Eff e Output
 readOutput running stream = do
-  result <- Cmd.tryPage running stream (Cmd.OutputSlice 0 4096)
+  result <- tryAs @Cmd.CommandError $ Cmd.readPage running stream (Cmd.OutputSlice 0 4096)
   pure $ case result of
     Left issue -> Unavailable (Cmd.renderCommandError issue)
     Right page ->
@@ -665,8 +666,8 @@ stopAll () = do
     stopped <- foldM cancelWorker stopping (workers state)
     case job state of
       Nothing -> commit stopped
-      Just running@(Job ident) -> do
-        result <- send (CommandCancelWith ident)
+      Just running -> do
+        result <- tryAs @Cmd.CommandError (Cmd.cancel running)
         let requested = record (CommandStop running result) stopped
         commit $ case result of
           Left issue -> incomplete (shown issue) (problem (shown issue) requested)

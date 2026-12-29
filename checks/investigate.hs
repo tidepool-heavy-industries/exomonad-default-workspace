@@ -1,3 +1,4 @@
+import Tidepool.Abort (tryAs)
 import qualified Project.Investigate as Inv
 import qualified Data.Text as T
 import qualified Tidepool.Command as Cmd
@@ -10,6 +11,6 @@ cleanCheck <- Cmd.quiet (Cmd.run (Cmd.argv ["printf", "error[E0425]: cannot find
 let Job cleanKey = Cmd.job cleanCheck
 cleanReport <- Inv.investigate cleanKey []
 clippedJob <- Cmd.start (Cmd.argv ["sh", "-c", "printf '%070000d' 0; printf retained-other-stream >&2; exit 2"])
-clippedStatus <- Cmd.tryObserve Cmd.UntilFinished clippedJob
+clippedStatus <- tryAs @Cmd.ObservationError $ Cmd.waitFor Cmd.UntilFinished clippedJob
 let Job clippedKey = clippedJob
 clippedReport <- Inv.investigate clippedKey []

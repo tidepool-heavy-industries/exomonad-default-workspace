@@ -9,11 +9,11 @@
 
 module Main (main) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad (unless, void)
-import Control.Monad.Freer (Eff, Member, interpret, interpretM, run, runM)
+import Control.Monad.Freer (Eff, Member, interpret, run)
 import qualified Control.Monad.Freer.State as State
-import Control.Exception (ErrorCall, Exception, throw, throwIO, try)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Control.Exception (Exception, evaluate, throw, try)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Jev.Operators as J
@@ -26,7 +26,7 @@ import qualified Tidepool.Command as Cmd
 import Tidepool.Effects.Core (Commands (..), Jev)
 import Tidepool.Agent.Reply.Internal (ReplyError (..))
 import Tidepool.Agent.Watch.Internal
-  ( Watches (..), AwaitPlan (..), AwaitNode (..), AwaitDependency (..)
+  ( AwaitError (..), Watches (..), AwaitPlan (..), AwaitNode (..), AwaitDependency (..)
   , AwaitDecision (..), RawWatchObservation (..), ForgetWatchOutcome (..) )
 import Tidepool.Command.Types (Job (..))
 
@@ -34,7 +34,7 @@ import Tidepool.Command.Types (Job (..))
 -- read-only command probes in its own checkout. The returned batch retains
 -- terminal observations and the probes not admitted to this batch.
 pendingChildExample
-  :: (Member Actor effects, Member Commands effects, Member Watches effects)
+  :: (Member Actor effects, Member Commands effects, Member Abort effects, Member Watches effects)
   => AgentRef -> GitOid -> Request Incorporation -> Text
   -> Eff effects (Either ProbeRefusal ProbeBatch)
 pendingChildExample owner baseline incorporation checkout = do
@@ -137,7 +137,7 @@ data Trace
   | ReadPage Text Cmd.CommandStream Cmd.CommandPosition
   deriving (Eq, Show)
 
--- Fixture/protocol failures must never masquerade as Cmd.await's checked error.
+-- Fixture/protocol failures must never masquerade as Cmd.await's typed refusal.
 data ProtocolFailure
   = UnscriptedAdmission
   | UnknownJobIdentity Text
@@ -154,9 +154,9 @@ data Script = Script
 
 data Service = Service Script [Trace]
 
-runCommands :: Script -> Eff '[Commands, Watches, State.State Service] a -> (a, [Trace])
+runCommands :: Script -> Eff '[Abort, Commands, Watches, State.State Service] a -> (a, [Trace])
 runCommands script action =
-  let (result, Service _ trace) = run (State.runState (Service script []) (interpret handleWatches (interpret handle action)))
+  let (result, Service _ trace) = run (State.runState (Service script []) (interpret handleWatches (interpret handle (interpret (\_ -> throw UnexpectedFiniteEffect) action))))
   in (result, reverse trace)
   where
     record event = State.modify (\(Service current events) -> Service current (event : events))
@@ -331,31 +331,14 @@ nativeContracts = do
         (followFailureWith (\_ _ -> error "successful original must not call policy") "success" original probes)
   assert "native successful original bypasses policy and diagnostics"
     (null (starts successTrace) && case followupStop success of { OriginalNotFailed -> True; _ -> False })
-  -- Mutable handler evidence survives the production checked-command error.
-  -- The refusal is supplied by the handler, never synthesized by a workflow copy.
-  refusalEvidence <- newIORef ([], Nothing)
-  let missingIssue = ReplyResultUnavailable
-      missingCommands :: Commands value -> IO value
-      missingCommands _ = throwIO UnexpectedFiniteEffect
-      missingWatches :: Watches value -> IO value
-      missingWatches request = case request of
-        RegisterAwaitWith (AwaitPlan [LeafNode (AwaitCommand key)] 0) -> do
-          (prior, _) <- readIORef refusalEvidence
-          if not (null prior) then throwIO UnexpectedFiniteEffect else pure ()
-          if key /= "original" then throwIO (UnknownJobIdentity key) else pure ()
-          writeIORef refusalEvidence ([Waited key], Just (key, missingIssue))
-          pure (Left missingIssue)
-        _ -> throwIO UnexpectedFiniteEffect
-  failed <- try (runM (interpretM missingWatches (interpretM missingCommands
-    (followFailureWith pick "missing original" original probes))))
-    :: IO (Either ErrorCall FollowupReport)
-  assert "native unavailable original fails the cell rather than synthesizing a result"
-    (case failed of { Left _ -> True; Right _ -> False })
-  observedRefusal <- readIORef refusalEvidence
-  assert "native await failure reached the exact original refusal without downstream effects"
-    (observedRefusal == ([Waited "original"], Just ("original", missingIssue)))
-  protocol <- try (try (runM (interpretM missingCommands (Cmd.tryStart (Cmd.argv ["true"]))))
-    :: IO (Either ErrorCall (Either Cmd.CommandError Cmd.Job)))
-    :: IO (Either ProtocolFailure (Either ErrorCall (Either Cmd.CommandError Cmd.Job)))
-  assert "native protocol failures escape the checked-command ErrorCall catch"
-    (case protocol of { Left UnexpectedFiniteEffect -> True; _ -> False })
+  let missingScript = script {scriptedReceipts = [("original", Left ReplyResultUnavailable)]}
+      (failed, refusalTrace) = runCommands missingScript $
+        tryAs (followFailureWith pick "missing original" original probes)
+  assert "native await failure preserves the exact refusal without downstream effects"
+    (refusalTrace == [Waited "original"] && case failed of
+      Left (Cmd.ObservationAwaitError (AwaitRejected ReplyResultUnavailable)) -> True
+      _ -> False)
+  protocol <- try $ evaluate $ fst $ runCommands (script {scriptedStarts = []}) $
+    tryAs (Cmd.start (Cmd.argv ["true"]))
+  assert "native protocol failures escape typed command recovery"
+    (protocol == (Left UnscriptedAdmission :: Either ProtocolFailure (Either Cmd.CommandError Cmd.Job)))

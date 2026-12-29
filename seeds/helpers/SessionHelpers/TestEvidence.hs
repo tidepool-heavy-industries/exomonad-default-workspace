@@ -8,6 +8,7 @@ module SessionHelpers.TestEvidence
   , module Exomonad.Contrib.CheckPlan, plannedCheck
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import Exomonad.Contrib.CheckPlan
@@ -28,7 +29,7 @@ checkAt candidate definition = FocusedSpec
   (checkIntent definition) (renderGitOid candidate) (checkPackage definition)
   (checkTarget definition) (checkFilter definition) (checkExpected definition)
 
-runCheck :: (Member Actor effects, Member Commands effects) => AgentRef -> GitOid -> Cmd.Memory -> CheckDefinition -> Eff effects GateStart
+runCheck :: (Member Actor effects, Member Commands effects, Member Abort effects) => AgentRef -> GitOid -> Cmd.Memory -> CheckDefinition -> Eff effects GateStart
 runCheck owner candidate memory definition =
   startGate ["scripts/cargo-focused-test"] owner (checkIntent definition) memory (checkAt candidate definition)
 
@@ -45,6 +46,6 @@ plannedCheck definition memory preparation = PlanCheck
 -- Start once, retain the result, then compose watchChecks or collectFocused.
 -- Tune this reservation and specialize a FocusedSpec for the current work.
 runTests
-  :: Member Commands effects
+  :: (Member Commands effects, Member Abort effects)
   => FocusedSpec -> Eff effects (Either FocusedSetupIssue FocusedRun)
 runTests = startFocused (Cmd.GiB 4)

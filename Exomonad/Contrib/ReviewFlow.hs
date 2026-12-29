@@ -753,7 +753,7 @@ buildReviewFlow profile prepareSource owner task policy implementer checkPlan ch
 -- and cleanliness together; tryMerge retains mutation authority. Observations
 -- are fresh samples, not seals, so preparation observes the target again.
 prepareCheckSource
-  :: (Member BoundWorktree effects, Member WorktreeIntegration effects, Member Commands effects, Member Watches effects)
+  :: (Member BoundWorktree effects, Member WorktreeIntegration effects, Member Commands effects, Member Abort effects, Member Watches effects)
   => Candidate -> WorktreeEvidence -> Eff effects (Either CheckSourceRefusal ())
 prepareCheckSource exact source = do
   bound <- boundWorktree

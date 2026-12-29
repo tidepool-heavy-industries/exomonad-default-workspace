@@ -7,6 +7,7 @@
 
 module Project.PatchReview (reviewAll, reviewerSpec, Verdict (..), verdict, checks) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -96,7 +97,7 @@ decide expected (Left (CheckpointNeedsRepair actual notes))
 decide _ (Left issue) = Left (T.pack (show issue))
 
 reviewAll :: (KnownFamily f, Member (SpawnAgent f) effects, Member AgentLaunch effects,
-              Member Replies effects, Member Watches effects, Member Commands effects)
+              Member Replies effects, Member Watches effects, Member Commands effects, Member Abort effects)
   => Model f -> [Check] -> Eff effects (Either Text [(Check,ReviewedCheckpoint)])
 reviewAll model batch = do
   pending <- mapM launch batch

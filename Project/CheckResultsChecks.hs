@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -233,7 +234,7 @@ data EvidenceProbe mode = EvidenceProbe
   , probeMove :: mode :- Call (Text, Text) (R.Reply (Either Cmd.CommandError Cmd.CommandResult))
   } deriving Generic
 
-type EvidenceProbeEffects = LocalEffects EvidenceProbe '[Replies, Watches, Commands]
+type EvidenceProbeEffects = LocalEffects EvidenceProbe '[Replies, Watches, Commands, Abort]
 
 evidenceProbe :: FocusedSpec -> ActorSpec EvidenceProbe EvidenceProbeEffects
 evidenceProbe spec =
@@ -250,14 +251,14 @@ evidenceProbe spec =
         (Cmd.withMemory (Cmd.MiB 64)
           (Cmd.argv ["bash", Text.pack workspaceRoot <> "/checks/focused-result-fixture.sh", "pass", "managed"]))
     , probeRead = \path -> do
-        started <- Cmd.tryStart (Cmd.withMemory (Cmd.MiB 64) (Cmd.argv ["cat", path]))
+        started <- tryAs @Cmd.CommandError $ Cmd.start (Cmd.withMemory (Cmd.MiB 64) (Cmd.argv ["cat", path]))
         case started of
           Left issue -> pure (Left issue)
           Right job -> do
             observed <- Cmd.await job
             pure (Right (Cmd.commandResult observed))
     , probeMove = \(from, to) -> do
-        started <- Cmd.tryStart (Cmd.withMemory (Cmd.MiB 64) (Cmd.argv ["mv", from, to]))
+        started <- tryAs @Cmd.CommandError $ Cmd.start (Cmd.withMemory (Cmd.MiB 64) (Cmd.argv ["mv", from, to]))
         case started of
           Left issue -> pure (Left issue)
           Right job -> do

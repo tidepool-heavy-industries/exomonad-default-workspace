@@ -7,6 +7,7 @@
 
 module Project.MergeChecks (redPreserved, greenReceipt, commandFailure, checkedHeadChanged, dirtyAfterSuccess, MergeProbe (probeCommand), mergeProbe) where
 
+import Tidepool.Abort (Abort)
 import Prelude hiding (writeFile)
 import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)
@@ -28,7 +29,7 @@ data MergeProbe mode = MergeProbe
   , probeCommand :: mode :- Call [Text] (R.Reply Cmd.RunResult)
   } deriving Generic
 
-type MergeProbeEffects = LocalEffects MergeProbe '[Replies, Watches, Commands]
+type MergeProbeEffects = LocalEffects MergeProbe '[Replies, Watches, Commands, Abort]
 
 mergeProbe :: ActorSpec MergeProbe MergeProbeEffects
 mergeProbe = R.definition "merge-check-fixture" (Actor.Selected knownEffects) MergeProbe

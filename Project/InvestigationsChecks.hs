@@ -303,7 +303,7 @@ authority = do
   C.refuseCell reader "a file worker cannot create files"
     "writeAttempt <- File.createFile \"unwanted\" \"text\""
   C.refuseCell reader "a file worker cannot launch commands"
-    "jobAttempt <- Cmd.tryBackground (Cmd.argv [\"true\"])"
+    "jobAttempt <- Cmd.background (Cmd.argv [\"true\"])"
   void $ C.turn reader "respond (I.Final (I.proposal (IE.Change 3 2)))"
   C.awaitCellBy owner "the submitted checkout and worker identity match the selected source"
     "\\s -> I.phase (I.snapshot s) == I.Completed && length (I.findings (I.snapshot s)) == 1 && IC.released 1 s"
