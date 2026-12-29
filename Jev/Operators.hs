@@ -103,6 +103,8 @@ module Jev.Operators
   , Schema, Unique, Label, AltsOk, RubricOk
   ) where
 
+import GHC.Stack (HasCallStack)
+import Tidepool.Abort (Abort, require)
 import Control.Monad.Freer (Eff, Member)
 import Data.Profunctor (Star)
 import Jev.Core.Distribution
@@ -463,16 +465,19 @@ hostSession = Core.session jevTransport
 
 -- | Send a packet to the host with the default model and read back its
 -- typed 'Response'.
-ask :: (Member Jev effs, Schema Value s) => State t -> s Questions -> Eff effs (Either (JevError JevCallError) (Response (s Answers)))
-ask = Core.roundTrip (hostSession jevLatest)
+ask :: (HasCallStack, Member Jev effs, Member Abort effs, Schema Value s)
+  => State t -> s Questions -> Eff effs (Response (s Answers))
+ask = askWith jevLatest
 
 -- | 'ask', naming the model explicitly.
-askWith :: (Member Jev effs, Schema Value s) => Model -> State t -> s Questions -> Eff effs (Either (JevError JevCallError) (Response (s Answers)))
-askWith = Core.roundTrip . hostSession
+askWith :: (HasCallStack, Member Jev effs, Member Abort effs, Schema Value s)
+  => Model -> State t -> s Questions -> Eff effs (Response (s Answers))
+askWith model world packet' = require (Core.roundTrip (hostSession model) world packet')
 
 -- | One question, one answer, under the label @value@.
-ask1 :: (Member Jev effs, Core.Endpoint Value e) => State t -> Q Value e -> Eff effs (Either (JevError JevCallError) (Response (Answers :- e)))
-ask1 = Core.jev1 (hostSession jevLatest)
+ask1 :: (HasCallStack, Member Jev effs, Member Abort effs, Core.Endpoint Value e)
+  => State t -> Q Value e -> Eff effs (Response (Answers :- e))
+ask1 world q = require (Core.jev1 (hostSession jevLatest) world q)
 
 -- | Check one call and retain its original typed decoder.
 prepare :: Schema Value s => Model -> State t -> s Questions -> Either PrepError (Prepared (s Answers))
@@ -481,8 +486,9 @@ prepare = Core.prepare
 -- | Execute the retained wire contract through the same production host as
 -- 'ask'. The model and input belong to the prepared request; this operation
 -- preserves its original decoder, payloads, typed error and response metadata.
-executePrepared :: Member Jev effs => Prepared a -> Eff effs (Either (JevError JevCallError) (Response a))
-executePrepared = Core.executePrepared (hostSession jevLatest)
+executePrepared :: (HasCallStack, Member Jev effs, Member Abort effs)
+  => Prepared a -> Eff effs (Response a)
+executePrepared prepared = require (Core.executePrepared (hostSession jevLatest) prepared)
 
 -- | The checked request body for recording or transport. Display the prepared
 -- value itself to inspect this body without traversing its captured payloads.

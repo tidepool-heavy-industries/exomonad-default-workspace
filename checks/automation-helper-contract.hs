@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
@@ -50,7 +51,7 @@ pendingChildExample owner baseline incorporation checkout = do
 -- Semantic selection carries the caller's typed command and budget directly
 -- into execution; there is no second name lookup or synthesized command.
 chosenProbeExample
-  :: (Member Jev effects, Member Commands effects, Member Watches effects)
+  :: (Member Jev effects, Member Abort effects, Member Commands effects, Member Watches effects)
   => Text -> [CommandProbe]
   -> Eff effects (Either ProbeChoiceFailure (Maybe (Either ProbeRefusal ProbeBatch)))
 chosenProbeExample question probes = do
@@ -64,7 +65,7 @@ semanticSlowDiagnostic :: Text -> SlowObservation -> SlowHandler Text
 semanticSlowDiagnostic context observation = do
   let stderrExcerpt = either (Text.pack . show) (Text.take 2000 . Cmd.pageText)
         (observedSlowStderr observation)
-  answer <- J.ask1
+  answer <- tryAs @(J.JevError J.JevCallError) $ J.ask1
     (J.state (#task J.:= context
       J.:& #status J.:= Text.pack (show (observedSlowStatus observation))
       J.:& #stderr J.:= stderrExcerpt))

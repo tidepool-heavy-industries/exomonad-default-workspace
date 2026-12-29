@@ -77,7 +77,7 @@ defaultReviewFlowPolicy reviewerModel = ReviewFlowPolicy
 -- Jev routes only a supported Repair response. The original reviewer remains
 -- authoritative for Accepted, and an empty Repair still gets the bounded
 -- same-reviewer correction. Missing policy or uncertain judgment escalates.
-semanticReviewChoice :: Member Jev effects => ReviewContext -> Eff effects ReviewRouteResult
+semanticReviewChoice :: (Member Jev effects, Member Abort effects) => ReviewContext -> Eff effects ReviewRouteResult
 semanticReviewChoice context = case routeDecision context of
   Accepted _ -> pure (ReviewRouteResult HonorReview DeterministicRoute)
   Repair _ [] -> pure (ReviewRouteResult HonorReview DeterministicRoute)
@@ -88,7 +88,7 @@ semanticReviewChoice context = case routeDecision context of
           RouteCriteriaMissing)
     | otherwise -> do
         let task = routeTask context
-        response <- J.ask
+        response <- tryAs @(J.JevError J.JevCallError) $ J.ask
           (J.rawState (object
             [ "task_obligation" .= obligation task
             , "owned_paths" .= ownedPaths task

@@ -12,6 +12,7 @@ module Project.InvestigationsChecks
   , withCalculator, invoke
   , demoSpec, fileSpec, released, withExtraField, canonical, launchChecks ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad (void)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (isLeft)
@@ -37,7 +38,7 @@ type DemoEffects = '[Replies, Actor]
 demoSpec :: A.AgentSpec (A.ConcurrentHaskellTools DemoEffects) DemoEffects
 demoSpec = A.defaultConcurrentWorkbenchSpec
 
-type FileEffects = '[Replies, Actor, FsRead]
+type FileEffects = '[Replies, Actor, FsRead, Abort]
 fileSpec :: A.AgentSpec (A.ConcurrentHaskellTools FileEffects) FileEffects
 fileSpec = A.defaultConcurrentWorkbenchSpec
 
@@ -296,10 +297,10 @@ authority = do
     [ "import qualified Tidepool.File as File"
     , "import Tidepool.Records (FsError (..))"
     , "tracked <- File.readSnapshot \".exomonad/AgentSpec.hs\""
-    , "privateFile <- File.readSnapshot \".exomonad/state/investigations/files.json\""
+    , "privateFile <- tryAs @FsError $ File.readSnapshot \".exomonad/state/investigations/files.json\""
     ]
   C.assertCell reader "the reader sees tracked content and no private controller snapshot"
-    "case (tracked, privateFile) of { (Right _, Left (FsNotFound _)) -> True; _ -> False }"
+    "case privateFile of { Left (FsNotFound _) -> True; _ -> False }"
   C.refuseCell reader "a file worker cannot create files"
     "writeAttempt <- File.createFile \"unwanted\" \"text\""
   C.refuseCell reader "a file worker cannot launch commands"

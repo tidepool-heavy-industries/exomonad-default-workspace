@@ -64,7 +64,7 @@ data Views = SingleSlot | ByFile | ByRange
 data Lookup = Discovery Text | OpenSource Text | Recall deriving (Eq, Show)
 
 inspection, comparingFiles ::
-  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Reflect effects)
+  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Abort effects, Member Reflect effects)
   => Inspection (AsServerT (Eff effects))
 inspection = inspectionWith SingleSlot (const (pure (Right ())))
 comparingFiles = inspectionWith ByFile (const (pure (Right ())))
@@ -72,7 +72,7 @@ comparingFiles = inspectionWith ByFile (const (pure (Right ())))
 -- Debit the task's allowance before reading, including unsuccessful lookups.
 -- One browse invocation has a single shared display budget across its ranges.
 inspectionWith :: forall effects.
-  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Reflect effects)
+  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Abort effects, Member Reflect effects)
   => Views -> (Lookup -> Eff effects (Either Text ()))
   -> Inspection (AsServerT (Eff effects))
 inspectionWith view admit = Inspection

@@ -26,10 +26,10 @@ import Tidepool.Effects.Core
   ( ActorContext, Commands, Jev, Journal, Notifications, Reflect )
 
 type InspectionEffects =
-  '[Replies, Watches, FsRead, Commands, Reflect, ActorContext, Notifications, Jev, Journal]
+  '[Replies, Watches, FsRead, Commands, Reflect, ActorContext, Notifications, Jev, Journal, Abort]
 
 type Inspecting effects =
-  ( Member Watches effects, Member FsRead effects, Member Commands effects
+  ( Member Watches effects, Member FsRead effects, Member Abort effects, Member Commands effects
   , Member Reflect effects, Member ActorContext effects, Member Notifications effects
   , Member Jev effects, Member Journal effects )
 

@@ -197,11 +197,11 @@ collectProbe started = case started of
 -- guesses a name or starts a command. The selected value is the same probe
 -- the caller supplied, with its command and budget intact.
 chooseNextProbe
-  :: Member Jev effects
+  :: (Member Jev effects, Member Abort effects)
   => Text -> [CommandProbe] -> Eff effects (Either ProbeChoiceFailure (Maybe CommandProbe))
 chooseNextProbe _ [] = pure (Right Nothing)
 chooseNextProbe question probes = do
-  selected <- J.ask1
+  selected <- tryAs @(J.JevError J.JevCallError) $ J.ask1
     (J.state (#question J.:= question))
     (J.choice "Which supplied read-only probe is the most useful next read?"
       (J.alt #unresolved "The evidence does not justify running any of these probes" ()
@@ -236,7 +236,7 @@ data FollowupReport = FollowupReport
 -- replaced by a diagnostic outcome. Cancellation, unconfirmed exit or unresolved
 -- cleanup stops further admission. Commands retain supplied authority/budgets.
 followFailure
-  :: (Member Commands effects, Member Watches effects, Member Jev effects)
+  :: (Member Commands effects, Member Watches effects, Member Jev effects, Member Abort effects)
   => Text -> Cmd.Job -> [CommandProbe]
   -> Eff effects FollowupReport
 followFailure = followFailureWith chooseNextProbe

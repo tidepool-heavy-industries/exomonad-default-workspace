@@ -58,7 +58,7 @@ reviewing = W.openRequest <> W.exactRule "review_ready" W.Repeated detect
       Just (W.Advise "Your patch and check receipt are in the first message. Use decide_review now, including the remaining concern if you cannot approve.")
     detect _ = Nothing
 
-type Reviewing = '[Replies, FsRead, Reflect, ActorContext, Notifications, Jev, Journal]
+type Reviewing = '[Replies, FsRead, Reflect, ActorContext, Notifications, Jev, Journal, Abort]
 
 reviewerSpec :: AgentSpec ReviewTools Reviewing
 reviewerSpec = defaultSpec

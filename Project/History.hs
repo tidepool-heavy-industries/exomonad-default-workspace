@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -32,7 +33,7 @@ import Tidepool.Effects.Core (Commands, Jev)
 import Tidepool.Effects.Row (knownEffects)
 
 -- The selected commit is a next read, not a conclusion about the cause.
-inspectHistory :: (Member Jev effects, Member Commands effects, Member Watches effects) => Text -> Eff effects Text
+inspectHistory :: (Member Jev effects, Member Abort effects, Member Commands effects, Member Watches effects) => Text -> Eff effects Text
 inspectHistory task = do
   history <- Cmd.quiet (Cmd.run (Cmd.argv
     ["git", "log", "-30", "--no-merges", "--format=%x1e%H%x09%s%n%b", "--stat"]))
@@ -41,7 +42,7 @@ inspectHistory task = do
     Right text -> do
       let commits = map (T.breakOn "\t")
             (filter (not . T.null) (map T.strip (T.splitOn "\x1e" text)))
-      choice <- J.ask1
+      choice <- tryAs @(J.JevError J.JevCallError) $ J.ask1
         (J.state (#task := task :& #evidence_scope := ("Recent non-merge commit messages and changed-file summaries; select what to inspect, not a proven cause." :: Text)))
         (J.choice "Which commit is the best next read for the task?"
           (J.alt #unresolved "None of these commit summaries identifies a useful next read" ()
@@ -64,7 +65,7 @@ inspectHistory task = do
           Right settled -> let next = J.settledValue settled in next
 
 -- A near tie among summaries calls for stronger evidence, not a lower bar.
-inspectPatches :: (Member Jev effects, Member Commands effects, Member Watches effects)
+inspectPatches :: (Member Jev effects, Member Abort effects, Member Commands effects, Member Watches effects)
   => Text -> [Text] -> Eff effects Text
 inspectPatches task candidates = do
   patches <- forM candidates $ \oid -> do
@@ -75,7 +76,7 @@ inspectPatches task candidates = do
   case sequence patches of
     Left issue -> pure ("Cannot read candidate patch: " <> issue)
     Right evidence -> do
-      choice <- J.ask1 (J.state (#task := task))
+      choice <- tryAs @(J.JevError J.JevCallError) $ J.ask1 (J.state (#task := task))
         (J.choice "Which patch most directly implements the change the task asks about? Distinguish the implementation from tests or documentation of it."
           (J.alt #unresolved "None of these patches establishes the requested change" ()
             J..| J.many #patch fst snd evidence))
@@ -105,7 +106,7 @@ data Desk mode = Desk
   , findings :: mode :- Call () (R.Reply [(Text, Text)])
   } deriving Generic
 
-type DeskEffects = LocalEffects Desk '[Replies, Watches, Actor, Notifications, Jev, Commands]
+type DeskEffects = LocalEffects Desk '[Replies, Watches, Actor, Notifications, Jev, Commands, Abort]
 
 desk :: ActorSpec Desk DeskEffects
 desk = R.definition "history-desk" (Actor.Selected knownEffects) Desk

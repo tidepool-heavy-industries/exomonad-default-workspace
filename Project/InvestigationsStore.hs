@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -13,6 +14,7 @@ module Project.InvestigationsStore
   , active, interrupt, tombstone, validKey, decodeSnapshot, document
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.List (partition)
 import Data.Text (Text)
@@ -151,24 +153,24 @@ publication result = case result of
   Right (File.Published ref (File.VisibleDurabilityUnconfirmed why)) ->
     Left (DurabilityUnknown ref why)
 
-create :: Member FsWrite e => Snapshot -> Eff e Publication
+create :: (Member FsWrite e, Member Abort e) => Snapshot -> Eff e Publication
 create snap
   | not (validKey (key snap)) = pure (Left (InvalidKey (key snap)))
-  | otherwise = publication <$> File.createFile (path (key snap)) (encodeValue (document snap))
+  | otherwise = publication <$> (tryAs @FsError $ File.createFile (path (key snap)) (encodeValue (document snap)))
 
-checkpoint :: Member FsWrite e => File.FileReference -> Snapshot -> Eff e Publication
-checkpoint ref snap = publication <$> File.replaceFile ref (encodeValue (document snap))
+checkpoint :: (Member FsWrite e, Member Abort e) => File.FileReference -> Snapshot -> Eff e Publication
+checkpoint ref snap = publication <$> (tryAs @FsError $ File.replaceFile ref (encodeValue (document snap)))
 
 -- | Read the last published state without touching the active controller.
-saved :: Member FsRead e => Eff e [Recovery]
+saved :: (Member FsRead e, Member Abort e) => Eff e [Recovery]
 saved = map snd <$> readSnapshots (\_ -> pure . Saved)
 
 -- | Only the sole owner at fresh startup or authenticated recovery can decide
 -- that the previous controllers have ended. Reload and status use 'saved'.
-recover :: (Member FsRead e, Member FsWrite e) => Eff e [Recovery]
+recover :: (Member FsRead e, Member Abort e, Member FsWrite e) => Eff e [Recovery]
 recover = map snd <$> readSnapshots reconcile
 
-reconcile :: Member FsWrite e => File.FileReference -> Snapshot -> Eff e Recovery
+reconcile :: (Member FsWrite e, Member Abort e) => File.FileReference -> Snapshot -> Eff e Recovery
 reconcile ref snap
   | not (active snap) = pure (Saved snap)
   | otherwise = do
@@ -177,7 +179,7 @@ reconcile ref snap
       pure (either (NotUpdated ended) (const (Saved ended)) result)
 
 -- The prior phase comes from the exact version used for the conditional write.
-readSnapshots :: Member FsRead e
+readSnapshots :: (Member FsRead e, Member Abort e)
               => (File.FileReference -> Snapshot -> Eff e Recovery)
               -> Eff e [(Maybe Phase, Recovery)]
 readSnapshots inspect = do
@@ -193,7 +195,7 @@ readSnapshots inspect = do
 
 -- | A one-shot tail note for an existing conversation. No question, finding
 -- body, file diagnostic or untrusted path is interpolated into a reminder.
-recoveryReminder :: (Member FsRead e, Member FsWrite e) => Eff e (Maybe Text)
+recoveryReminder :: (Member FsRead e, Member Abort e, Member FsWrite e) => Eff e (Maybe Text)
 recoveryReminder = reminder <$> readSnapshots reconcile
 
 reminder :: [(Maybe Phase, Recovery)] -> Maybe Text
@@ -235,11 +237,11 @@ reminder records = case messages of
           <> number (length (filter (unconfirmed . snd) remaining)) <> " unconfirmed writes).\n"
       where next = used + T.length line + 1
 
-readEntry :: Member FsRead e => Text -> Eff e (Either Failure (File.FileReference, Snapshot))
+readEntry :: (Member FsRead e, Member Abort e) => Text -> Eff e (Either Failure (File.FileReference, Snapshot))
 readEntry name
   | not (validKey name) = pure (Left (InvalidKey name))
   | otherwise = do
-      readBack <- File.readSnapshot (path name)
+      readBack <- tryAs @FsError $ File.readSnapshot (path name)
       pure $ do
         file <- either (Left . Storage) Right readBack
         value <- either (Left . InvalidSnapshot) Right (eitherDecode (File.snapshotText file))
@@ -248,7 +250,7 @@ readEntry name
 
 -- | After closing a handle or restarting, discard only the exact terminal
 -- observation the owner reviewed. A newer observation needs a new decision.
-discardSaved :: (Member FsRead e, Member FsWrite e)
+discardSaved :: (Member FsRead e, Member Abort e, Member FsWrite e)
              => Snapshot -> Eff e (Either DiscardIssue Snapshot)
 discardSaved expected
   | active expected = pure (Left StillActive)
@@ -281,7 +283,7 @@ summary snap = key snap <> " " <> T.pack (show (phase snap))
       Incomplete [] -> ", cleanup incomplete"
       Incomplete (first : _) -> ", cleanup incomplete, " <> concise first
 
-startup :: (Member FsRead e, Member FsWrite e) => Eff e Text
+startup :: (Member FsRead e, Member Abort e, Member FsWrite e) => Eff e Text
 startup = do
   records <- recover
   let observations = [line item | item <- records, visible item]

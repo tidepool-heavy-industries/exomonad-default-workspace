@@ -15,6 +15,7 @@ module Project.Jig
   , Slotted, Observation (..), slottedTool, foldBranch
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -63,7 +64,7 @@ nestedOptions model spec = (defaultSpawnOptions model spec)
   { spawnPermissions = modelPermissions [allowSpawnAgent model] }
 
 type MathEffects = '[Replies, Actor, Reflect]
-type InvestigatorEffects = '[Replies, Actor, Reflect, FsRead]
+type InvestigatorEffects = '[Replies, Actor, Reflect, FsRead, Abort]
 
 data MathTools extra mode = MathTools
   { recall_page :: mode :- Sync (Call Slots.Recall (Either Text Text))

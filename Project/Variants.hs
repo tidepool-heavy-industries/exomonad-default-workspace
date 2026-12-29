@@ -10,6 +10,8 @@ module Project.Variants
   , Classification (..), Decision (..), VariantReport (..)
   , Selection, paired, Refusal (..), submit, speculate, checks ) where
 
+import Tidepool.Abort (Abort, tryAs)
+import Tidepool.Records (FsError)
 import Control.Monad.Freer (Eff, Member)
 import Data.Char (isAlphaNum)
 import Data.List (findIndex, nub)
@@ -71,13 +73,13 @@ instance JsonSchema Selection
 
 -- Keep the pair together. Navigation is a hint. The issued versions and
 -- actual visible line ranges below determine which citations can settle.
-paired :: Member FsRead e => ChangedContract -> SiblingSite -> Selection
+paired :: (Member FsRead e, Member Abort e) => ChangedContract -> SiblingSite -> Selection
        -> Eff (ContextOrderedEffects e) (Either Text B.Page)
 paired basis site (Selection left right) = do
   found <- case right of
     Just n -> pure (Right n)
     Nothing -> do
-      source <- raiseContextOrdered (F.readSnapshot (path site))
+      source <- raiseContextOrdered (tryAs @FsError $ F.readSnapshot (path site))
       pure $ case source of
         Left err -> Left (T.pack (show err))
         Right src -> locate (target site) (F.snapshotText src)
@@ -178,7 +180,7 @@ speculate value = case fromJSON value of
   Success (Refusal _ True) -> Just "history_without_source"
   _ -> Nothing
 
-submit :: (Member FsRead e, Member ContextReadWrite e, Member Replies e) => Decision -> Eff e Refusal
+submit :: (Member FsRead e, Member Abort e, Member ContextReadWrite e, Member Replies e) => Decision -> Eff e Refusal
 submit (Decision kind left right why) = do
   active <- currentRequest @Assignment @VariantReport
   case active of

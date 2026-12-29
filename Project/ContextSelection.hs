@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedLabels #-}
 {-# LANGUAGE OverloadedRecordDot #-}
@@ -15,6 +16,7 @@ module Project.ContextSelection
   , numberedChunks
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -130,7 +132,7 @@ recentContext characterLimit turnLimit =
 -- has the normal @ToolCall -> ToolResult -> Eff effects Annotation@ slot shape.
 -- Missing context, ambiguous judgments, or exceeded bounds keep the original.
 selectRelevantChunks
-  :: (Member Jev effects, Member Reflect effects)
+  :: (Member Jev effects, Member Abort effects, Member Reflect effects)
   => SelectionConfig
   -> Text
   -> ToolCall
@@ -181,7 +183,7 @@ selectRelevantChunks config intent call result =
             <> "anything about omitted text.\nChunk:\n" <> chunkText chunk)
     judge handle history = do
       answer <-
-        J.ask
+        tryAs @(J.JevError J.JevCallError) $ J.ask
           (J.rawState (object
             [ "intent" .= intent
             , "tool" .= toolCallName call

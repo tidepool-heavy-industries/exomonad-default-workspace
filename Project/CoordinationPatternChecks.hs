@@ -6,6 +6,7 @@
 -- probes; running them requires an installed Jev backend.
 module Project.CoordinationPatternChecks (construction, liveCases) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (isRight)
 import Data.Text (Text)
@@ -55,11 +56,11 @@ construction = do
 -- construction checks. Each response keeps Jev transport, policy doubt, and
 -- the full model response distinct for inspection.
 liveCases
-  :: Member Jev effects
+  :: (Member Jev effects, Member Abort effects)
   => Eff effects [(Text, ComparisonResult,
-    Either ComparisonResult (Either (J.JevError J.JevCallError) ComparisonRun))]
+    Either (J.JevError J.JevCallError) (Either ComparisonResult ComparisonRun))]
 liveCases = mapM run exampleCases
   where
     run (name, criteria, input, expected) = do
-      observed <- assessComparison criteria input
+      observed <- tryAs $ assessComparison criteria input
       pure (name, expected, observed)

@@ -88,7 +88,7 @@ tools = Command.tools
 -- | An opt-in focus selects from the already bounded native display. The
 -- issued result handle authorizes pruning; frozen stream endpoints remain in
 -- the canonical command facts for explicit inspection without replay.
-afterTool :: (Member Jev effects, Member Reflect effects)
+afterTool :: (Member Jev effects, Member Abort effects, Member Reflect effects)
   => ToolCall -> ToolResult -> Eff effects Annotation
 afterTool call result = case (fromJSON (toolResultValue result), fromJSON (toolCallArguments call)) of
   (Success Command.ObservedCommand{}, Success Command.Execute{Command.focus = Just focus}) ->

@@ -46,7 +46,7 @@ type WorkspaceEffects =
   '[Replies, Watches, ActorContext, AgentLaunch, AgentInspection, AgentControl
    , BoundWorktree, WorktreeRegistry, WorktreeAllocation, WorktreeIntegration
    , Notifications, Jev, Commands, Console, Actor, Reflect
-   , Source, Journal, RepoEvent, ResourceScopes, Sleep, Introspection]
+   , Source, Journal, RepoEvent, ResourceScopes, Sleep, Introspection, Abort]
 
 workspaceAgentSpec :: AgentSpec (Tools.WorkspaceTools WorkspaceEffects) WorkspaceEffects
 workspaceAgentSpec = Installed.agentSpec

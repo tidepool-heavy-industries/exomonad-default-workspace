@@ -8,6 +8,7 @@
 module Project.CommandTriageExamples
   ( TriagePacket, triagePacket, triageState, diagnoseCheck, packageFetchCriteria, diagnoseFetch ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Jev.Operators as J
@@ -22,10 +23,9 @@ type TriagePacket = ("fault" J.::= J.Choice FaultOptions)
 -- that result; the excerpt is deliberately supplied, not recovered or rerun.
 -- This example returns the full response alongside its interpretation.
 diagnoseCheck
-  :: Member Jev effects
+  :: (Member Jev effects, Member Abort effects)
   => RepeatAllowance -> Text -> Text
-  -> Eff effects (Either (J.JevError J.JevCallError)
-       (J.Response (J.Packet TriagePacket J.Answers), Either J.Doubt (J.Settled J.Careful Followup)))
+  -> Eff effects (J.Response (J.Packet TriagePacket J.Answers), Either J.Doubt (J.Settled J.Careful Followup))
 diagnoseCheck = diagnose testFailureCriteria
 
 -- A second authored client changes the policy, not the request/decoder code.
@@ -42,10 +42,9 @@ packageFetchCriteria = testFailureCriteria
   }
 
 diagnoseFetch
-  :: Member Jev effects
+  :: (Member Jev effects, Member Abort effects)
   => Text -> Text
-  -> Eff effects (Either (J.JevError J.JevCallError)
-       (J.Response (J.Packet TriagePacket J.Answers), Either J.Doubt (J.Settled J.Careful Followup)))
+  -> Eff effects (J.Response (J.Packet TriagePacket J.Answers), Either J.Doubt (J.Settled J.Careful Followup))
 diagnoseFetch = diagnose packageFetchCriteria NoRepeat
 
 triageState reference excerpt = J.state (#retainedResult := (reference :: Text) :& #diagnostic := (excerpt :: Text))
@@ -57,12 +56,10 @@ triagePacket criteria allowance = #fault := faultQuestion criteria
     OneRepeatAllowed -> Just (transientQuestion criteria))
 
 diagnose
-  :: Member Jev effects
+  :: (Member Jev effects, Member Abort effects)
   => TriageCriteria -> RepeatAllowance -> Text -> Text
-  -> Eff effects (Either (J.JevError J.JevCallError)
-       (J.Response (J.Packet TriagePacket J.Answers), Either J.Doubt (J.Settled J.Careful Followup)))
+  -> Eff effects (J.Response (J.Packet TriagePacket J.Answers), Either J.Doubt (J.Settled J.Careful Followup))
 diagnose criteria allowance reference excerpt = do
-  result <- J.ask (triageState reference excerpt) (triagePacket criteria allowance)
-  pure $ fmap (\response ->
-    let a = J.answers response
-    in (response, chooseFollowup J.careful allowance a.fault a.transient)) result
+  response <- J.ask (triageState reference excerpt) (triagePacket criteria allowance)
+  let a = J.answers response
+  pure (response, chooseFollowup J.careful allowance a.fault a.transient)

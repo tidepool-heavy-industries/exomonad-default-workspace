@@ -102,7 +102,7 @@ proof check (Proposal input) = do
   -- been checked, so persist its own encoding and deduplicate on that value.
   if T.null (T.strip fact) then Left "Empty verified statement." else Right (fact, toJSON value)
 
-type Base = '[Actor, Replies, Notifications, AgentControl, Commands, FsWrite]
+type Base = '[Actor, Replies, Notifications, AgentControl, Commands, FsWrite, Abort]
 type WorkerEffects modelFamily =
   SpawnAgent modelFamily ': AgentLaunch ': BoundWorktree ': WorktreeRegistry ': WorktreeAllocation
     ': FsRead ': Reflect ': Base
@@ -155,7 +155,7 @@ math selection spec questionText =
 
 -- | Only an exact commit is admitted. The managed fork starts from tracked
 -- content, with no working-copy changes or private state directory.
-files :: (KnownFamily modelFamily, Spec tools e, Subset e '[Replies, Actor, Reflect, FsRead], FromJSON a, ToJSON a)
+files :: (KnownFamily modelFamily, Spec tools e, Subset e '[Replies, Actor, Reflect, FsRead, Abort], FromJSON a, ToJSON a)
       => Model modelFamily -> A.AgentSpec tools e -> GitOid -> Text -> (a -> Either Text Text) -> Worker modelFamily
 files selection spec selected questionText =
   plan selection spec questionText (Just selected)
@@ -224,7 +224,7 @@ data Controller mode = Controller
 
 type Handler effects = R.Handler State (R.LocalEffects Controller effects)
 type Controls e = (Member Actor e, Member Replies e, Member Notifications e,
-                   Member AgentControl e, Member Commands e, Member FsWrite e)
+                   Member AgentControl e, Member Commands e, Member FsWrite e, Member Abort e)
 
 data Handle = Handle Text (R.ActorHandle Controller)
 instance Display Handle where displayTree (Handle name _) = displayTree ("Investigation " <> name)
@@ -262,7 +262,7 @@ close handle@(Handle _ actor) = do
         Actor.Cancelled why -> Left (shown why)
         Actor.Unavailable why -> Left (shown why)
 
-type Start e = (Member Actor e, Member FsWrite e)
+type Start e = (Member Actor e, Member FsWrite e, Member Abort e)
 
 start :: (Start e, KnownFamily modelFamily)
       => AgentRef -> Text -> [Worker modelFamily] -> Eff e (Either Admission Handle)

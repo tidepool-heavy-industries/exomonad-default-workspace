@@ -14,6 +14,7 @@ module Examples.JevFormWorkflow
   , dialogue, dialogueUnder
   ) where
 
+import Tidepool.Abort (Abort, abort, tryAs)
 import Prelude
 import Control.Monad.Freer (Eff, Member)
 import Data.List.NonEmpty (NonEmpty(..))
@@ -86,12 +87,12 @@ humanRouteForm subject rows =
 
 -- | One explicit request. The original typed response remains available for
 -- inspection and any number of pure policy judgments by later notebook cells.
-observeRoutes :: Member Jev effects => Text -> NonEmpty (RouteChoice effects)
-  -> Eff effects (Either (J.JevError JevCallError) (RouteResponse effects))
+observeRoutes :: (Member Jev effects, Member Abort effects) => Text -> NonEmpty (RouteChoice effects)
+  -> Eff effects (RouteResponse effects)
 observeRoutes criteria rows =
   case J.prepare J.jevLatest (J.rawState (object ["criteria" .= criteria]))
       (#route J.:= routeQuestion rows) of
-    Left failure -> pure (Left (J.Prepare failure))
+    Left failure -> abort (J.Prepare failure :: J.JevError JevCallError)
     Right prepared -> J.executePrepared prepared
 
 -- | Projects the selected original row without executing its continuation.
@@ -134,14 +135,14 @@ data DialogueResult effects = DialogueResult
   , retainedResponse :: Maybe (RouteResponse effects)
   }
 
-dialogue :: (Member AskUser effects, Member Jev effects, Member Console effects)
+dialogue :: (Member AskUser effects, Member Jev effects, Member Abort effects, Member Console effects)
   => Eff effects (DialogueResult effects)
 dialogue = dialogueUnder J.careful
 
 -- | This author's policy explicitly asks a human after inference failure or
 -- doubt. A confident missing-information answer instead runs the original
 -- clarification continuation. Neither case is treated as a delivery choice.
-dialogueUnder :: (Member AskUser effects, Member Jev effects, Member Console effects)
+dialogueUnder :: (Member AskUser effects, Member Jev effects, Member Abort effects, Member Console effects)
   => J.Policy policy -> Eff effects (DialogueResult effects)
 dialogueUnder policy = do
   first <- F.askUser (F.textInput "Subject and delivery criteria" Nothing)
@@ -165,7 +166,7 @@ dialogueUnder policy = do
               F.Submitted row -> finish retained origin row
               F.Dismissed -> pure (DialogueResult (SelectionDismissed origin) retained)
               F.FormUnavailable cause -> pure (DialogueResult (FormFailed RouteQuestion (Just origin) cause) retained)
-      inferred <- observeRoutes subject rows
+      inferred <- tryAs $ observeRoutes subject rows
       case inferred of
         Left failure -> askHuman Nothing (HumanAfterInferenceFailure failure)
         Right response -> do

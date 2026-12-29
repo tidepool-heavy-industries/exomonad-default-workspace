@@ -3,6 +3,7 @@
 
 module Project.WorkspaceSpec (agentSpec) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Member)
 import Tidepool.Agent.Watch (Watches)
 import Tidepool.Agent.Contract
@@ -13,7 +14,7 @@ import Tidepool.Agent.Reply (Replies)
 
 agentSpec ::
   ( KnownToolEffects effects, ConcurrentEffects effects
-  , Member Commands effects, Member Watches effects, Member Console effects, Member Jev effects
+  , Member Commands effects, Member Watches effects, Member Console effects, Member Jev effects, Member Abort effects
   , Member Reflect effects
   , Member Replies effects, Member BoundWorktree effects
   ) =>

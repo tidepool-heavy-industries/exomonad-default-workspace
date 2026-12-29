@@ -326,12 +326,12 @@ exactOwners question = map affectedLabel . filter ((== question) . affectedQuest
 -- declared owners. Only an unmapped question consults Jev. Doubt or multiple
 -- plausible owners stays unresolved for the parent.
 routeQuestion
-  :: (Member Jev effects, Member Notifications effects)
+  :: (Member Jev effects, Member Abort effects, Member Notifications effects)
   => AgentRef -> Question -> [Affected result] -> Eff effects (Either Text [Text])
 routeQuestion parent question affected = case exactOwners question affected of
   owners@(_ : _) -> pure (Right owners)
   [] -> do
-    answer <- J.ask (J.rawState (object
+    answer <- tryAs @(J.JevError J.JevCallError) $ J.ask (J.rawState (object
       [ "question" .= show question
       , "owners" .= [(affectedLabel row, obligation (affectedTask row)) | row <- affected]
       ]))

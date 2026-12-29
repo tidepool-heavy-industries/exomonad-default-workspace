@@ -46,7 +46,7 @@ data AnswerTarget = AnswerTarget
 -- Selected values remain indexes into the owner's original list. Evidence in
 -- the question never creates a decision, a new source or permission to act.
 data AnswerChoice = UseDecision Int | AskOwner Text deriving (Show, Eq)
-type DecisionChoice = forall effects. Member Jev effects
+type DecisionChoice = forall effects. (Member Jev effects, Member Abort effects)
   => Task -> Question -> Eff effects AnswerChoice
 
 data AnswerEntry = AnswerEntry
@@ -71,7 +71,7 @@ data DecisionAnswers mode = DecisionAnswers
   , disableAnswers :: mode :- Call () (R.Reply Bool)
   } deriving Generic
 
-type AnswerEffects = R.LocalEffects DecisionAnswers '[Actor, Notifications, Jev]
+type AnswerEffects = R.LocalEffects DecisionAnswers '[Actor, Notifications, Jev, Abort]
 
 decisionPacket :: Task -> Question -> Value
 decisionPacket task question = object
@@ -125,11 +125,11 @@ choiceKey :: AnswerChoice -> Text
 choiceKey (UseDecision index) = Text.pack (show index)
 choiceKey (AskOwner _) = "owner"
 
-semanticDecisionAnswer :: Member Jev effects => Task -> Question -> Eff effects AnswerChoice
+semanticDecisionAnswer :: (Member Jev effects, Member Abort effects) => Task -> Question -> Eff effects AnswerChoice
 semanticDecisionAnswer task question = case prepareDecisionAnswer task question of
   Left reason -> pure (AskOwner reason)
   Right (state, packet) -> do
-    result <- J.ask (J.rawState state) packet
+    result <- tryAs @(J.JevError J.JevCallError) $ J.ask (J.rawState state) packet
     pure $ case result of
       Left failure -> AskOwner (Text.pack (show failure))
       Right response -> interpretDecisionAnswer response

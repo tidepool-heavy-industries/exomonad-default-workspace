@@ -53,7 +53,7 @@ examples = do
   C.assertCell owner "worker stop is observable" "case trialResult of { Right (Left _) -> True; _ -> False }"
   collectFile <- run "citation"
   C.assertCell owner "read-only investigator has no notebook or command effect"
-    "TestJig.installed [\"browse\",\"recall_page\",\"submit_line\"] [\"Replies\",\"Actor\",\"Reflect\",\"FsRead\"] reader"
+    "TestJig.installed [\"browse\",\"recall_page\",\"submit_line\"] [\"Replies\",\"Actor\",\"Reflect\",\"FsRead\",\"Abort\"] reader"
   void $ C.turn owner "stopAgent readerAgent"
   collectFile
   C.assertCell owner "file worker stop is observable" "case lineResult of { Right (Left _) -> True; _ -> False }"

@@ -16,7 +16,7 @@
       "namespace": "value",
       "source": "checks/file-snapshot-example.hs",
       "prerequisites": [],
-      "requirements": "Requires FsRead, FsWrite and Console. Uses and replaces the named scratch note. Read contents and version together, commit to that captured destination, and observe stale-write refusal. Only filesystem-effect writers participate in the shared advisory lock; external writers are outside the guarantee."
+      "requirements": "Requires FsRead, FsWrite, Abort and Console. Uses and replaces the named scratch note. Read contents and version together, commit to that captured destination, and observe stale-write refusal. Only filesystem-effect writers participate in the shared advisory lock; external writers are outside the guarantee."
     },
     {
       "module": "Tidepool.File",
@@ -24,7 +24,7 @@
       "namespace": "value",
       "source": "checks/file-snapshot-example.hs",
       "prerequisites": [],
-      "requirements": "Requires FsRead, FsWrite and Console. Uses and replaces the named scratch note. Read contents and version together, commit to that captured destination, and observe stale-write refusal. Only filesystem-effect writers participate in the shared advisory lock; external writers are outside the guarantee."
+      "requirements": "Requires FsRead, FsWrite, Abort and Console. Uses and replaces the named scratch note. Read contents and version together, commit to that captured destination, and observe stale-write refusal. Only filesystem-effect writers participate in the shared advisory lock; external writers are outside the guarantee."
     },
     {
       "module": "Tidepool.Actors.Internal.Agent",
