@@ -25,12 +25,9 @@
 -- library; the logic is in @Jev.Core@, which this workspace pins through its
 -- own @flake.nix@ and never copies.
 --
--- Every declaration below is a type alias fixing the value type or a name
--- bound to its generic counterpart at that type. There is no logic to keep in
--- step, and a signature that drifts from the one it specialises is a compile
--- error on this line. The aliases alone would not do: they cannot fix the
--- value type of a top-level binding written without a signature, which is how
--- a notebook cell is written.
+-- The signatures fix the value type even for a notebook binding written
+-- without a signature. The collection helpers compose the same queries and
+-- policy decisions, leaving occurrence identity and decoding with Jev.Core.
 --
 -- A packet is written once from its questions and its type is inferred. A
 -- cell is a packet of one and two packets join, so there is nothing to
@@ -90,7 +87,7 @@ module Jev.Operators
     -- * Recording and replay: the same operation split
   , Prepared, prepare, executePrepared, request, decode, mapResponse, responsePreview, rawUsage
     -- * Composable observations
-  , Query, question, packet, scope, at, assessment
+  , Query, question, packet, scope, at, assessment, assessEach, traverseDoubts
   , PreparedQuery, prepareQuery, queryGroups, runQuery, runQueryWith, executeQuery, replayQuery
   , Evaluation, result, observations, recordings, evaluationPreview
   , RequestGroup (..), Occurrence (..), Observation (..), Recording (..)
@@ -106,6 +103,8 @@ module Jev.Operators
   , Schema, Unique, Label, AltsOk, RubricOk
   ) where
 
+import GHC.Stack (HasCallStack)
+import Tidepool.Abort (Abort, require)
 import Control.Monad.Freer (Eff, Member)
 import Data.Profunctor (Star)
 import Jev.Core.Distribution
@@ -466,16 +465,19 @@ hostSession = Core.session jevTransport
 
 -- | Send a packet to the host with the default model and read back its
 -- typed 'Response'.
-ask :: (Member Jev effs, Schema Value s) => State t -> s Questions -> Eff effs (Either (JevError JevCallError) (Response (s Answers)))
-ask = Core.roundTrip (hostSession jevLatest)
+ask :: (HasCallStack, Member Jev effs, Member Abort effs, Schema Value s)
+  => State t -> s Questions -> Eff effs (Response (s Answers))
+ask = askWith jevLatest
 
 -- | 'ask', naming the model explicitly.
-askWith :: (Member Jev effs, Schema Value s) => Model -> State t -> s Questions -> Eff effs (Either (JevError JevCallError) (Response (s Answers)))
-askWith = Core.roundTrip . hostSession
+askWith :: (HasCallStack, Member Jev effs, Member Abort effs, Schema Value s)
+  => Model -> State t -> s Questions -> Eff effs (Response (s Answers))
+askWith model world packet' = require (Core.roundTrip (hostSession model) world packet')
 
 -- | One question, one answer, under the label @value@.
-ask1 :: (Member Jev effs, Core.Endpoint Value e) => State t -> Q Value e -> Eff effs (Either (JevError JevCallError) (Response (Answers :- e)))
-ask1 = Core.jev1 (hostSession jevLatest)
+ask1 :: (HasCallStack, Member Jev effs, Member Abort effs, Core.Endpoint Value e)
+  => State t -> Q Value e -> Eff effs (Response (Answers :- e))
+ask1 world q = require (Core.jev1 (hostSession jevLatest) world q)
 
 -- | Check one call and retain its original typed decoder.
 prepare :: Schema Value s => Model -> State t -> s Questions -> Either PrepError (Prepared (s Answers))
@@ -484,8 +486,9 @@ prepare = Core.prepare
 -- | Execute the retained wire contract through the same production host as
 -- 'ask'. The model and input belong to the prepared request; this operation
 -- preserves its original decoder, payloads, typed error and response metadata.
-executePrepared :: Member Jev effs => Prepared a -> Eff effs (Either (JevError JevCallError) (Response a))
-executePrepared = Core.executePrepared (hostSession jevLatest)
+executePrepared :: (HasCallStack, Member Jev effs, Member Abort effs)
+  => Prepared a -> Eff effs (Response a)
+executePrepared prepared = require (Core.executePrepared (hostSession jevLatest) prepared)
 
 -- | The checked request body for recording or transport. Display the prepared
 -- value itself to inspect this body without traversing its captured payloads.
@@ -541,6 +544,24 @@ at = Core.at
 
 assessment :: (input -> State t) -> (State t -> Query output) -> Star (Core.Query Value) input output
 assessment = Core.assessment
+
+-- | Keep the input beside its answer, including any payload that stays local.
+-- Query numbers occurrences even for repeated inputs and identical labels.
+-- Traversing a Map retains its keys without sending them to the provider.
+assessEach :: Traversable t => (a -> Query b) -> t a -> Query (t (a, b))
+assessEach askOne = traverse (\row -> (,) row <$> askOne row)
+
+-- | Follow up only on policy doubts, keeping the reason beside each result.
+-- A settled choice to seek more evidence remains a settled choice. With
+-- Query as the applicative, a collection with no doubts needs no host call.
+traverseDoubts :: (Traversable t, Applicative f)
+  => (a -> Doubt -> f b)
+  -> t (a, Either Doubt (Settled p r))
+  -> f (t (a, Either (Doubt, b) (Settled p r)))
+traverseDoubts follow = traverse visit
+  where
+    visit (row, Left reason) = (\answer -> (row, Left (reason, answer))) <$> follow row reason
+    visit (row, Right settled) = pure (row, Right settled)
 
 prepareQuery :: Model -> Query a -> Either PrepError (PreparedQuery a)
 prepareQuery = Core.prepareQuery

@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -10,6 +11,7 @@ module Project.Edit
   , editFile, writeFile, render, preview, replacementRange
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Prelude hiding (writeFile)
 import Control.Monad.Freer (Eff, Member)
 import Data.List (sort)
@@ -55,26 +57,26 @@ data Failure = Problem Text | Conflict Text File.CommitOutcome
 instance ToJSON Failure
 instance JsonSchema Failure
 
-editFile :: (Member FsRead effects, Member FsWrite effects)
+editFile :: (Member FsRead effects, Member Abort effects, Member FsWrite effects)
          => Input -> Eff (ContextOrderedEffects effects) (Either Failure Receipt)
 editFile (Input file hunks) =
   changeExisting file (File.applyEditsWithRanges [File.Replace a b | Hunk a b <- hunks])
 
-writeFile :: (Member FsRead effects, Member FsWrite effects)
+writeFile :: (Member FsRead effects, Member Abort effects, Member FsWrite effects)
           => Write -> Eff (ContextOrderedEffects effects) (Either Failure Receipt)
 writeFile (Write file Replace proposal) =
   changeExisting file (\original -> Right (proposal, [replacementRange original proposal]))
 writeFile (Write file Create proposal) = do
   pages <- Slots.open Browse.fileDomain
-  committed <- raiseContextOrdered (File.createFile file proposal)
+  committed <- raiseContextOrdered (tryAs @FsError $ File.createFile file proposal)
   finish file pages proposal [(0, T.length proposal)] committed
 
-changeExisting :: (Member FsRead effects, Member FsWrite effects)
+changeExisting :: (Member FsRead effects, Member Abort effects, Member FsWrite effects)
                => Text -> (Text -> Either File.PatchError (Text, [(Int, Int)]))
                -> Eff (ContextOrderedEffects effects) (Either Failure Receipt)
 changeExisting file transform = do
   pages <- Slots.open Browse.fileDomain
-  observed <- raiseContextOrdered (File.readSnapshot file)
+  observed <- raiseContextOrdered (tryAs @FsError $ File.readSnapshot file)
   case observed of
     Left err -> pure (Left (Problem (T.pack (show err))))
     Right snapshot -> case Browse.expectedFile file (File.snapshotReference snapshot) (Slots.active pages) of
@@ -82,7 +84,7 @@ changeExisting file transform = do
       Right expected -> case transform (File.snapshotText snapshot) of
         Left problem -> pure (Left (Problem (explain problem)))
         Right (proposal, ranges) -> do
-          committed <- raiseContextOrdered (File.replaceFile expected proposal)
+          committed <- raiseContextOrdered (tryAs @FsError $ File.replaceFile expected proposal)
           finish file pages proposal ranges committed
 
 explain :: File.PatchError -> Text

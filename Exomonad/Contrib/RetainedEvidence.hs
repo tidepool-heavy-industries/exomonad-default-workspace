@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 
 -- | Bounded pages from an existing command job. Reading never submits work.
@@ -6,6 +7,7 @@ module Exomonad.Contrib.RetainedEvidence
   , StreamStop (..), StreamEvidence (..), RetainedEvidence (..), recoverRetained
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import qualified Tidepool.Command as Cmd
 import Tidepool.Effects.Core (Commands)
@@ -43,19 +45,19 @@ data RetainedEvidence = RetainedEvidence
 
 -- A raw page carries retention gaps, decode flags, offsets and EOF evidence.
 -- The stop value says why this bounded read ended; callers retain both.
-recoverRetained :: Member Commands effects => EvidenceBudget -> Cmd.Job -> Eff effects RetainedEvidence
+recoverRetained :: (Member Commands effects, Member Abort effects) => EvidenceBudget -> Cmd.Job -> Eff effects RetainedEvidence
 recoverRetained (EvidenceBudget limit) job = do
   status <- Cmd.status job
   stdout <- readStream job Cmd.Stdout limit
   stderr <- readStream job Cmd.Stderr limit
   pure (RetainedEvidence job status stdout stderr)
 
-readStream :: Member Commands effects => Cmd.Job -> Cmd.CommandStream -> Int -> Eff effects StreamEvidence
+readStream :: (Member Commands effects, Member Abort effects) => Cmd.Job -> Cmd.CommandStream -> Int -> Eff effects StreamEvidence
 readStream job stream limit = go 0 limit []
   where
     go offset remaining pages = do
       let requested = min 65536 remaining
-      response <- Cmd.tryPage job stream (Cmd.OutputSlice offset requested)
+      response <- tryAs @Cmd.CommandError $ Cmd.readPage job stream (Cmd.OutputSlice offset requested)
       case response of
         Left refusal -> pure (StreamEvidence (reverse pages) (StreamReadRefused refusal))
         Right page -> do

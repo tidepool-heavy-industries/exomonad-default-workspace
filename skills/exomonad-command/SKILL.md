@@ -135,15 +135,15 @@ suspends on the existing job. The same Haskell continuation resumes, including
 later statements, and both return completed results including nonzero exits.
 This contract also applies to tool bodies and record-actor handlers. A handler
 remains serialized while suspended: do not wait for its own mailbox to advance.
-`Cmd.observe (Cmd.Observation (Cmd.For (Cmd.milliseconds 250)) 8192) job` returns the
-current status normally after a bounded wait. Use `Cmd.UntilFinished` for an
-explicit completion wait. Observation never detaches or cancels the job.
+`Cmd.waitFor` takes a `Wait` and a job and returns status alone.
+`Cmd.observe` also presents output within the supplied budget. Use `Cmd.For`
+for a bounded observation or `Cmd.UntilFinished` for completion. Observation
+leaves ownership unchanged.
 
-`Cmd.start` and `Cmd.tryStart` create invocation-owned work. Scope exit cancels
-unfinished owned jobs and retains outcome and cleanup. Await them in the same
-invocation, or use `Cmd.detach job` (`tryDetach` returns typed refusal) before
-returning. `Cmd.background command` and `tryBackground` explicitly start
-actor-owned work and install completion delivery. Returning or capturing a job
+`Cmd.start` creates invocation-owned work. Scope exit cancels unfinished owned
+jobs and retains outcome and cleanup. Await them in the same invocation or
+use `Cmd.detach job` before returning. `Cmd.background command` starts
+actor-owned work and installs completion delivery. Returning or capturing a job
 handle does not change its lifetime. Borrowed handles permit observation while
 available; cancelling a borrowed waiter releases that wait and cannot cancel
 the owner's command.
@@ -181,7 +181,8 @@ worktree does not waive it.
 An actor with no process of its own also has no terminal: run its commands
 with piped or closed input, never `TerminalInput`.
 
-Ordinary commands use 1024 MiB. Choose realistic explicit memory for builds/tests,
+The direct `bash` tool defaults to 1024 MiB. Haskell `Cmd.argv`,
+`Cmd.bashCommand` and Bash quotations default to 256 MiB. Set a limit for builds and tests,
 e.g. `job <- Cmd.start (withMemory (GiB 8) [bash|cargo build|])`.
 `start` returns immediately; admission queues automatically. Memory is a hard
 limit and admission weight. `traverse Cmd.run commands` runs sequentially to
@@ -230,13 +231,13 @@ terminal event, including attachment after completion. To continue automatically
 
 1. Capture the original job in the handler; the event contains outcome and
    cleanup, not the job or captured output.
-2. Read retained stdout with `Cmd.readStdout job`; include `Commands` in the
-   handler's effect row. Handle `Left` explicitly rather than substituting empty
-   evidence. `Cmd.stdout` accepts `Cmd.RunResult`, not the completion payload.
-3. `Cmd.readStdout` requires successful completion and answers
-   `Left (Cmd.Unsuccessful outcome)` for anything else, so a failed command's
-   diagnostic output is read with `Cmd.readOutput`/`Cmd.next` instead, retaining
-   outcome and cleanup separately.
+2. Include `Commands` and `Abort` in the handler's available effects.
+   `Cmd.readStdout job` returns complete successful stdout. It aborts with
+   `Cmd.OutputIssue` on failure. Use `tryAs` to handle that issue locally.
+   The pure `Cmd.stdout` projection accepts a `Cmd.RunResult`.
+3. For diagnostics on any exit, use `Cmd.readCommand job` to obtain a
+   `Cmd.Capture` with separate stream coverage, or `Cmd.readStderr job` for
+   stderr alone. `Cmd.readStdoutWithExit` retains a normal nonzero exit.
 4. Interpret the available evidence and execute the prepared follow-up in that
    handler. Preserve outcome and cleanup separately from a semantic judgment;
    stdout alone is not a complete diagnostic bundle for commands using stderr.

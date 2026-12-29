@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
@@ -25,6 +26,7 @@ module Project.FieldNotes
   , scoreLevelNames
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad (forM_)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
@@ -91,7 +93,7 @@ type ChoiceOptions =
         J.:|: ("fourth" J.::> Int)))
 
 fieldNotes
-  :: (Member Jev effects, Member Reflect effects, Member Journal effects)
+  :: (Member Jev effects, Member Abort effects, Member Reflect effects, Member Journal effects)
   => Int
   -> Theories
   -> ToolCall
@@ -122,7 +124,7 @@ fieldNotes cadence theories call result
             #nouls := J.each noulName (J.noul . noulQuestion) (noulTheories theories)
               :& #scores := J.each scoreName scoreQuestionValue (scoreTheories theories)
               :& #choices := J.each choiceName choiceQuestionValue (choiceTheories theories)
-      answer <- J.ask (J.rawState promptState) packet
+      answer <- tryAs @(J.JevError J.JevCallError) $ J.ask (J.rawState promptState) packet
       case answer of
         Left _ -> pure (Abstained "jev unavailable for field notes")
         Right response -> do

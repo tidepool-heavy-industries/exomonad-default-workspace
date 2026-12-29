@@ -86,7 +86,7 @@ data AssumptionWatch value observation mode = AssumptionWatch
   } deriving Generic
 
 type AssumptionEffects value observation =
-  LocalEffects (AssumptionWatch value observation) '[Replies, Actor, Notifications, Jev]
+  LocalEffects (AssumptionWatch value observation) '[Replies, Actor, Notifications, Jev, Abort]
 
 data BaselineStatus
   = BaselineAt GitOid

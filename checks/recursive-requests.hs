@@ -5,7 +5,7 @@ import Tidepool.Model (modelPermissions, allowForkAgent, allowSpawnAgent)
 let leftTask = task "left" "Investigate the left boundary" ["src/left.rs"] "Return findings with references; no code candidate required" sourceHead
 let rightTask = task "right" "Investigate the right boundary" ["src/right.rs"] "Return findings with references; no code candidate required" sourceHead
 -- Descendants use the explicit retained prefix; the root receives task guidance.
-Right localCheckpoint <- Tidepool.Actors.Exomonad.checkpoint currentModel "recursive-requests"
+localCheckpoint <- Tidepool.Actors.Exomonad.checkpoint currentModel "recursive-requests"
 let childOptions work = (defaultSpawnOptions currentModel (Recursive.recursiveSpec currentModel))
       { spawnPermissions = modelPermissions [allowForkAgent currentModel, allowSpawnAgent currentModel]
       , spawnInstructions = Just (projectPrompt "task"), spawnLabel = Just (taskName work) }
@@ -14,11 +14,11 @@ let spawnChild work = if phaseName == "first"
       else spawnSubagent (ForkCtx localCheckpoint) (ForkWorktree currentCheckout) (childOptions work)
 let sink :: WorkSink (Outcome Text)
     sink = notifyWork me (workMessage (\result -> T.pack (show (result :: Outcome Text))))
-Right leftAgent <- spawnChild leftTask
-Right (leftRequest, leftProgress) <- requestWithProgress @WorkProgress @(Outcome Text) leftAgent leftTask
+leftAgent <- spawnChild leftTask
+(leftRequest, leftProgress) <- requestWithProgress @WorkProgress @(Outcome Text) leftAgent leftTask
   (defaultRequestOptions { requestReporting = Silent })
-Right rightAgent <- spawnChild rightTask
-Right (rightRequest, rightProgress) <- requestWithProgress @WorkProgress @(Outcome Text) rightAgent rightTask
+rightAgent <- spawnChild rightTask
+(rightRequest, rightProgress) <- requestWithProgress @WorkProgress @(Outcome Text) rightAgent rightTask
   (defaultRequestOptions { requestReporting = Silent })
 (collection, answerer) <- if phaseName == "subcomponents" then do
   Right (answerSpec, workForAnswers) <- pure (answeredWorkDefinition me

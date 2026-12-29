@@ -25,6 +25,33 @@ these ways to recover evidence.
   byte budget and text. It keeps short inputs whole and ranks sections of
   longer inputs.
 
+## Decide which excerpts need a second opinion
+
+For one question per passage, start with `Project.Search.passagesQuery`.
+Overlapping hits can name the same line. `J.assessEach` keeps the original
+row beside each answer and Jev numbers the occurrences. Use `J.prepareQuery`
+and inspect `J.queryGroups` to see which questions share a request.
+
+For independent reviewers, use `Examples.JevComposedWorkflow.assessEvidence`
+with a policy, your intent and a `Map` from assignment keys to
+`Project.EvidencePattern.Evidence AgentRef`. Each row carries a candidate
+key, source address, excerpt and an idle reviewer. Only the first three
+fields enter the question. Keep the `J.runQuery` evaluation for its
+recordings, including any failed attempt.
+
+On a successful `J.result`, widen the slice for a settled
+`InsufficientEvidence`. Pass the intent and assessed map to
+`Project.Search.referDoubts` to send the same excerpts to reviewers only
+where the policy was uncertain. For another follow-up use
+`J.traverseDoubts` directly. With no doubts it runs no follow-up effects.
+
+Bind the returned admissions before waiting. In a later cell, pass them
+to `Project.Search.refereeReceipts` and `await` the resulting plan.
+An admission refusal retains the idle reviewer for a targeted retry.
+On an observation failure use `pollResponse` on the accepted handles.
+Each successful reply keeps its execution and worktree evidence. Stop
+the reviewers when finished, including those that received no question.
+
 ## Edit from a source page
 
 With the coding tools, give `browse` the test's `path`. Include related files

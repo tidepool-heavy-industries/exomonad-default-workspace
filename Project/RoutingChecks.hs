@@ -251,25 +251,25 @@ reviewedCheckpoints = do
   assertCell owner "a review for another basis is refused" "case checkObserved of { Left (CheckpointBasisMismatch _ _) -> True; _ -> False }"
   void $ turn owner "checkObserved <- (admitReviewedCheckpoint (reviewRequest { reviewInput = Candidate (GitOid \"different\") [] [] }) reviewer)"
   assertCell owner "a requested candidate without the review checkout HEAD is refused" "case checkObserved of { Left (CheckpointSourceRejected _) -> True; _ -> False }"
-  void $ turn owner "Right (alteredReview, _) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewer) reviewRequest defaultRequestOptions"
+  void $ turn owner "(alteredReview, _) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewer) reviewRequest defaultRequestOptions"
   void activation
   void $ turn (checkActor reviewerActor)
     "respond (Produced (Accepted (ReviewedCandidate (reviewBasis sessionInput) ((reviewInput sessionInput) { reportedChecks = [\"different\"] }) [] \"accepted\")))"
   void $ turn owner "checkObserved <- (admitReviewedCheckpoint reviewRequest alteredReview)"
   assertCell owner "a reviewer verdict for another full candidate is refused" "case checkObserved of { Left (CheckpointCandidateMismatch _ _) -> True; _ -> False }"
-  void $ turn owner "Right (blockedReview, _) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewer) reviewRequest defaultRequestOptions"
+  void $ turn owner "(blockedReview, _) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewer) reviewRequest defaultRequestOptions"
   void activation
   void $ turn (checkActor reviewerActor)
     "respond (Blocked \"review blocked\" [\"missing source proof\"] :: Outcome ReviewDecision)"
   void $ turn owner "checkObserved <- (admitReviewedCheckpoint reviewRequest blockedReview)"
   assertCell owner "a blocked review cannot become a reviewed checkpoint" "case checkObserved of { Left (CheckpointBlocked _ _) -> True; _ -> False }"
-  void $ turn owner "Right (repairReview, _) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewer) reviewRequest defaultRequestOptions"
+  void $ turn owner "(repairReview, _) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewer) reviewRequest defaultRequestOptions"
   void activation
   void $ turn (checkActor reviewerActor)
     "respond (Produced (Repair (reviewInput sessionInput) [\"repair requested\"]))"
   void $ turn owner "checkObserved <- (admitReviewedCheckpoint reviewRequest repairReview)"
   assertCell owner "a review requesting repair cannot become a reviewed checkpoint" "case checkObserved of { Left (CheckpointNeedsRepair _ _) -> True; _ -> False }"
-  void $ turn owner "Right (dirtyReview, _) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewer) reviewRequest defaultRequestOptions"
+  void $ turn owner "(dirtyReview, _) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewer) reviewRequest defaultRequestOptions"
   void activation
   writeFile (checkActor reviewerActor) "README.md" "dirty review checkout\n"
   void $ turn (checkActor reviewerActor)
@@ -283,7 +283,7 @@ reviewedCheckpoints = do
   assertCell owner "updating questions or evidence preserves the reviewed checkpoint" "workReviewed withQuestions == [reviewed] && workReviewed withEvidence == [reviewed]"
   assertCell owner "the checkpoint retains the original review response reference" "executionRequest (responseExecution (checkpointReceipt reviewed)) == requestId reviewer"
   void $ turn owner
-    "Right producerAgent <- spawnSubagent (FreshCtx \"Publish a reviewed candidate and its questions.\") (ForkWorktree projectHead) ((defaultSpawnOptions currentModel workspaceAgentSpec) { spawnInstructions = Just (projectPrompt \"task\"), spawnLabel = Just \"producer\" })\nRight (producer, updates) <- requestWithProgress @WorkProgress @Text producerAgent reviewed (defaultRequestOptions { requestReporting = Silent })\nRight collection <- traverse R.start (workDefinition [(\"producer\", R.settlement producer, R.progress updates)] (notifyWork me (workMessage id)))"
+    "producerAgent <- spawnSubagent (FreshCtx \"Publish a reviewed candidate and its questions.\") (ForkWorktree projectHead) ((defaultSpawnOptions currentModel workspaceAgentSpec) { spawnInstructions = Just (projectPrompt \"task\"), spawnLabel = Just \"producer\" })\n(producer, updates) <- requestWithProgress @WorkProgress @Text producerAgent reviewed (defaultRequestOptions { requestReporting = Silent })\nRight collection <- traverse R.start (workDefinition [(\"producer\", R.settlement producer, R.progress updates)] (notifyWork me (workMessage id)))"
   producerActor <- activation
   void $ turn (checkActor producerActor)
     "reportProgress (WorkProgress [checkpointCandidate sessionInput] [])"

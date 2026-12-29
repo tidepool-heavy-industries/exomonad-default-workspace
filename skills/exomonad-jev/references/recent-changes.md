@@ -7,7 +7,8 @@ travels with the evidence. Every command argument comes from code or Git output.
 
 ```haskell
 import Tidepool.Effects.Core (Jev, Commands)
-inspectRecentChanges :: (Member Jev effects, Member Commands effects) => Text -> Eff effects Text
+import Tidepool.Agent.Watch (Watches)
+inspectRecentChanges :: (Member Jev effects, Member Abort effects, Member Commands effects, Member Watches effects) => Text -> Eff effects Text
 inspectRecentChanges task = do
       listed <- Cmd.quiet (Cmd.run (Cmd.argv ["git", "log", "-8", "--format=%H%x09%s"]))
       case Cmd.stdout listed of
@@ -16,7 +17,7 @@ inspectRecentChanges task = do
           let rows = map (T.breakOn "\t") (T.lines history)
               offers = J.alt #unresolved "No listed subject explains the task, or subjects lack the deciding detail" ()
                 J..| J.many #commit fst (T.drop 1 . snd) rows
-          answer <- J.ask1 (J.rawState (object ["task" .= (task :: Text), "recent_history" .= history]))
+          answer <- tryAs @(J.JevError J.JevCallError) $ J.ask1 (J.rawState (object ["task" .= (task :: Text), "recent_history" .= history]))
             (J.choice "Which listed commit subject identifies a change worth inspecting for `task`?" offers)
           case answer of
             Left err -> pure ("Jev unavailable: " <> T.pack (show err))

@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -15,6 +16,7 @@ module Project.BrowserScenario
   , browserReadinessCommand
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad (forM)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
@@ -60,7 +62,7 @@ data BrowserResult = BrowserResult
   } deriving (Show)
 
 runBrowserScenarios
-  :: (Member Commands effects, Member Watches effects)
+  :: (Member Commands effects, Member Abort effects, Member Watches effects)
   => BrowserWorkspace -> BrowserResources -> [BrowserScenario]
   -> Eff effects (Either BrowserRunIssue BrowserResult)
 runBrowserScenarios workspace resources scenarios
@@ -70,7 +72,7 @@ runBrowserScenarios workspace resources scenarios
   | Just duplicate <- firstDuplicate scenarios =
       pure (Left (DuplicateBrowserScenario duplicate))
   | otherwise = do
-      preparationStart <- Cmd.tryStart $ Cmd.withMemory (preparationMemory resources) $
+      preparationStart <- tryAs @Cmd.CommandError $ Cmd.start $ Cmd.withMemory (preparationMemory resources) $
         Cmd.inDirectory (browserCheckout workspace) (browserPreparationCommand workspace)
       case preparationStart of
         Left issue -> pure (Left (BrowserPreparationRejected issue))
@@ -79,7 +81,7 @@ runBrowserScenarios workspace resources scenarios
           if not (prerequisitePassed preparation)
             then pure (Left (BrowserPreparationFailed preparation))
             else do
-              readinessStart <- Cmd.tryStart $ Cmd.withMemory (preparationMemory resources) $
+              readinessStart <- tryAs @Cmd.CommandError $ Cmd.start $ Cmd.withMemory (preparationMemory resources) $
                 Cmd.inDirectory (browserCheckout workspace) (browserReadinessCommand workspace)
               case readinessStart of
                 Left issue -> pure (Left (BrowserReadinessRejected preparation issue))

@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -6,6 +7,7 @@
 
 module Project.ReviewTools (ReviewTools (..), ReviewSubmitInput (..), ReviewSubmitRefusal (..), tools) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -16,7 +18,7 @@ import Tidepool.Aeson.FromJSON (FromJSON)
 import Tidepool.Aeson.Value (ToJSON)
 import Tidepool.Agent.Reply
   ( ReplyError, Replies, RequestScope (..), RequestScopeError (..)
-  , attemptReply, currentRequest, replyRequestId, requestIdNumber, requestReplyOf
+  , reply, currentRequest, replyRequestId, requestIdNumber, requestReplyOf
   )
 import Tidepool.Actors.Worktree (boundWorktree, observeSubmission)
 import Tidepool.Effects.Core
@@ -55,7 +57,7 @@ data ReviewTools mode = ReviewTools
   { submit_review :: mode :- Call ReviewSubmitInput ReviewSubmitRefusal
   } deriving (Generic)
 
-tools :: (Member Replies effects, Member BoundWorktree effects)
+tools :: (Member Abort effects, Member Replies effects, Member BoundWorktree effects)
   => ReviewTools (AsServerT (Eff effects))
 tools = ReviewTools
   { submit_review = presentWith presentJson $ tool
@@ -63,7 +65,7 @@ tools = ReviewTools
       submitReview
   }
 
-submitReview :: forall effects. (Member Replies effects, Member BoundWorktree effects)
+submitReview :: forall effects. (Member Abort effects, Member Replies effects, Member BoundWorktree effects)
   => ReviewSubmitInput -> Eff effects ReviewSubmitRefusal
 submitReview submission = do
   scope <- (currentRequest :: Eff effects (RequestScope ReviewRequest (Outcome ReviewDecision)))
@@ -88,8 +90,8 @@ submitReview submission = do
                   | not (cleanReviewCheckout (workingState state)) -> pure ReviewCheckoutDirty
                   | otherwise -> case requestReplyOf scope of
                       Nothing -> pure NoActiveReview
-                      Just reply -> do
-                        result <- attemptReply reply (Produced (Accepted (ReviewedCandidate
+                      Just target -> do
+                        result <- tryAs @ReplyError $ reply target (Produced (Accepted (ReviewedCandidate
                           (reviewBasis current) (reviewInput current)
                           (submittedChecks submission) (submittedRationale submission))))
                         case result of

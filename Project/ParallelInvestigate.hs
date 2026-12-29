@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE MonoLocalBinds #-}
@@ -24,6 +25,7 @@ module Project.ParallelInvestigate
   , followFailure, followFailureWith
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad (forM)
 import Control.Monad.Freer (Eff, Member)
 import qualified Data.Set as Set
@@ -156,9 +158,9 @@ validateProbe probe
     validMemory (Cmd.MiB amount) = amount > 0 && amount <= maxBound `div` (1024 * 1024)
     validMemory (Cmd.GiB amount) = amount > 0 && amount <= maxBound `div` (1024 * 1024 * 1024)
 
-startValidProbe :: Member Commands effects => CommandProbe -> Eff effects ProbeStart
+startValidProbe :: (Member Commands effects, Member Abort effects) => CommandProbe -> Eff effects ProbeStart
 startValidProbe probe = do
-  started <- Cmd.tryStart
+  started <- tryAs @Cmd.CommandError $ Cmd.start
     (Cmd.withMemory (probeMemory probe)
       (Cmd.inDirectory (probeDirectory probe) (probeCommand probe)))
   pure $ case started of
@@ -169,7 +171,7 @@ startValidProbe probe = do
 -- starts before any is awaited, so independent probes can overlap. Deferred
 -- and outside-budget probes remain explicit and are never submitted here.
 runProbeBatch
-  :: (Member Commands effects, Member Watches effects)
+  :: (Member Commands effects, Member Abort effects, Member Watches effects)
   => ProbeLimits -> [CommandProbe]
   -> Eff effects (Either ProbeRefusal ProbeBatch)
 runProbeBatch limits selected = case planProbeBatch limits selected of
@@ -181,13 +183,13 @@ runProbeBatch limits selected = case planProbeBatch limits selected of
 
 -- Retain bounded pages independently of process outcome. An unavailable job
 -- fails the continuation through Cmd.await; output refusal remains typed data.
-collectProbe :: (Member Commands effects, Member Watches effects) => ProbeStart -> Eff effects ProbeObservation
+collectProbe :: (Member Commands effects, Member Abort effects, Member Watches effects) => ProbeStart -> Eff effects ProbeObservation
 collectProbe started = case started of
   ProbeRejected name refusal -> pure (ProbeStartFailed name refusal)
   ProbeRunning name job -> do
     result <- Cmd.quiet (Cmd.await job)
-    stdoutPage <- Cmd.tryPage job Cmd.Stdout (Cmd.OutputSlice 0 4096)
-    stderrPage <- Cmd.tryPage job Cmd.Stderr (Cmd.OutputSlice 0 4096)
+    stdoutPage <- tryAs @Cmd.CommandError $ Cmd.readPage job Cmd.Stdout (Cmd.OutputSlice 0 4096)
+    stderrPage <- tryAs @Cmd.CommandError $ Cmd.readPage job Cmd.Stderr (Cmd.OutputSlice 0 4096)
     pure (ProbeObserved name job (Cmd.commandResult result) stdoutPage stderrPage)
 
 -- | Optional semantic navigation among the supplied typed probes. A near
@@ -195,11 +197,11 @@ collectProbe started = case started of
 -- guesses a name or starts a command. The selected value is the same probe
 -- the caller supplied, with its command and budget intact.
 chooseNextProbe
-  :: Member Jev effects
+  :: (Member Jev effects, Member Abort effects)
   => Text -> [CommandProbe] -> Eff effects (Either ProbeChoiceFailure (Maybe CommandProbe))
 chooseNextProbe _ [] = pure (Right Nothing)
 chooseNextProbe question probes = do
-  selected <- J.ask1
+  selected <- tryAs @(J.JevError J.JevCallError) $ J.ask1
     (J.state (#question J.:= question))
     (J.choice "Which supplied read-only probe is the most useful next read?"
       (J.alt #unresolved "The evidence does not justify running any of these probes" ()
@@ -234,21 +236,21 @@ data FollowupReport = FollowupReport
 -- replaced by a diagnostic outcome. Cancellation, unconfirmed exit or unresolved
 -- cleanup stops further admission. Commands retain supplied authority/budgets.
 followFailure
-  :: (Member Commands effects, Member Watches effects, Member Jev effects)
+  :: (Member Commands effects, Member Watches effects, Member Jev effects, Member Abort effects)
   => Text -> Cmd.Job -> [CommandProbe]
   -> Eff effects FollowupReport
 followFailure = followFailureWith chooseNextProbe
 
 -- | A project policy can choose a supplied probe or explicitly abstain.
 followFailureWith
-  :: (Member Commands effects, Member Watches effects)
+  :: (Member Commands effects, Member Abort effects, Member Watches effects)
   => (Text -> [CommandProbe] -> Eff effects (Either ProbeChoiceFailure (Maybe CommandProbe)))
   -> Text -> Cmd.Job -> [CommandProbe]
   -> Eff effects FollowupReport
 followFailureWith choose intent original available = do
   result <- Cmd.quiet (Cmd.await original)
-  out <- Cmd.tryPage original Cmd.Stdout (Cmd.OutputSlice 0 4096)
-  err <- Cmd.tryPage original Cmd.Stderr (Cmd.OutputSlice 0 4096)
+  out <- tryAs @Cmd.CommandError $ Cmd.readPage original Cmd.Stdout (Cmd.OutputSlice 0 4096)
+  err <- tryAs @Cmd.CommandError $ Cmd.readPage original Cmd.Stderr (Cmd.OutputSlice 0 4096)
   let receipt = Cmd.commandResult result
       initial = ProbeObserved "original" original receipt out err
   if not (diagnosable receipt)
@@ -273,7 +275,7 @@ diagnosable receipt = Cmd.commandCleanup receipt == Cmd.CommandClean
     _ -> True
 
 continueFollowup
-  :: (Member Commands effects, Member Watches effects)
+  :: (Member Commands effects, Member Abort effects, Member Watches effects)
   => (Text -> [CommandProbe] -> Eff effects (Either ProbeChoiceFailure (Maybe CommandProbe)))
   -> Text -> ProbeObservation -> [ProbeObservation] -> [CommandProbe] -> Int
   -> Eff effects FollowupReport

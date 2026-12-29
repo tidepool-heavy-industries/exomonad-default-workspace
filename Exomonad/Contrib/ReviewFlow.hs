@@ -100,7 +100,7 @@ data ReviewFlowPolicy modelFamily = ReviewFlowPolicy
   -- implementer's original request identity for correlation.
   , flowCompleted :: Maybe (R.Send ReviewCompletion)
   , flowIntegration :: Maybe Merge.MergeTarget
-  , flowReviewer :: forall effects. (Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Replies effects)
+  , flowReviewer :: forall effects. (Member (SpawnAgent modelFamily) effects, Member AgentLaunch effects, Member Abort effects, Member Replies effects)
       => Model modelFamily -> ReviewSourcePlan -> ReviewRequest -> Text
       -> Eff effects (Either WorkAdmissionError (Request (Outcome ReviewDecision), Progress WorkProgress))
   , flowCorrectionInstructions :: Text
@@ -241,7 +241,7 @@ data ReviewFlow mode = ReviewFlow
   } deriving Generic
 
 -- A coordinator must hold every effect it delegates to its reviewer.
-type ReviewerEffects = '[Replies, Watches, BoundWorktree, Commands, Console, Jev, Reflect, ActorContext]
+type ReviewerEffects = '[Replies, Watches, BoundWorktree, Commands, Console, Jev, Reflect, ActorContext, Abort]
 
 type ReviewFlowEffects modelFamily = R.LocalEffects ReviewFlow
   (SpawnAgent modelFamily ': AgentLaunch ': AgentControl ': WorktreeIntegration
@@ -270,7 +270,7 @@ startReviewFlowWith
   :: (KnownFamily modelFamily, Member Actor effects, Member WorktreeAllocation effects, Member BoundWorktree effects,
       Member WorktreeRegistry effects,
       Member Replies effects)
-  => (forall selected. Member Jev selected => ReviewContext -> Eff selected ReviewRouteResult)
+  => (forall selected. (Member Jev selected, Member Abort selected) => ReviewContext -> Eff selected ReviewRouteResult)
   -> AgentRef -> Task -> ReviewFlowPolicy modelFamily -> Request (Outcome Candidate) -> [PlanCheck]
   -> Eff effects (Either Text ReviewRun)
 startReviewFlowWith choose owner task policy worker checks
@@ -311,7 +311,7 @@ reviewFlow owner task policy implementer =
 -- coordinator alone records the result and changes the flow stage.
 reviewFlowWith
   :: KnownFamily modelFamily => AgentRef -> Task -> ReviewFlowPolicy modelFamily -> Request (Outcome Candidate)
-  -> (forall effects. Member Jev effects => ReviewContext -> Eff effects ReviewRouteResult)
+  -> (forall effects. (Member Jev effects, Member Abort effects) => ReviewContext -> Eff effects ReviewRouteResult)
   -> ActorSpec ReviewFlow (ReviewFlowEffects modelFamily)
 reviewFlowWith owner task policy implementer =
   buildReviewFlow (Actor.Selected knownEffects) (\_ _ -> pure (Right ())) owner task policy implementer Nothing
@@ -322,23 +322,23 @@ reviewFlowWith owner task policy implementer =
 checkedReviewFlow
   :: KnownFamily modelFamily => AgentRef -> Task -> ReviewFlowPolicy modelFamily -> Request (Outcome Candidate)
   -> [PlanCheck]
-  -> (forall effects. Member Jev effects => ReviewContext -> Eff effects ReviewRouteResult)
+  -> (forall effects. (Member Jev effects, Member Abort effects) => ReviewContext -> Eff effects ReviewRouteResult)
   -> ActorSpec ReviewFlow (CheckedReviewEffects modelFamily)
 checkedReviewFlow owner task policy implementer checks =
   buildReviewFlow (Actor.Selected knownEffects) prepareCheckSource owner task policy implementer (Just checks)
 
 buildReviewFlow
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects
-     , Member Replies effects, Member Actor effects, Member Notifications effects
+     , Member Abort effects, Member Replies effects, Member Actor effects, Member Notifications effects
      , Member AgentLaunch effects, Member AgentControl effects
   , Member BoundWorktree effects, Member WorktreeIntegration effects
-     , Member Commands effects, Member Watches effects, Member Jev effects
+     , Member Commands effects, Member Watches effects, Member Jev effects, Member Abort effects
      , Member (ActorLocal (R.Message ReviewFlow)) effects)
   => Actor.EffectProfile (R.Message ReviewFlow) effects
   -> (Candidate -> WorktreeEvidence -> Eff effects (Either CheckSourceRefusal ()))
   -> AgentRef -> Task -> ReviewFlowPolicy modelFamily -> Request (Outcome Candidate)
   -> Maybe [PlanCheck]
-  -> (forall selected. Member Jev selected => ReviewContext -> Eff selected ReviewRouteResult)
+  -> (forall selected. (Member Jev selected, Member Abort selected) => ReviewContext -> Eff selected ReviewRouteResult)
   -> ActorSpec ReviewFlow effects
 buildReviewFlow profile prepareSource owner task policy implementer checkPlan choose =
   R.withModelPermissions (modelPermissions [allowSpawnAgent (flowReviewerModel policy)]) $
@@ -710,7 +710,7 @@ buildReviewFlow profile prepareSource owner task policy implementer checkPlan ch
                     , requestGuidance = Just (flowCorrectionInstructions policy)
                     , requestReporting = Silent
                     }
-              admitted <- requestWithProgress @WorkProgress @(Outcome ReviewDecision)
+              admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome ReviewDecision)
                 recipient request options
               case admitted of
                 Left issue -> publish (ReviewStopped (RequestAdmissionRefused recipient issue))
@@ -743,7 +743,7 @@ buildReviewFlow profile prepareSource owner task policy implementer checkPlan ch
                 , requestGuidance = Just (flowRepairInstructions policy)
                 , requestReporting = Silent
                 }
-          admitted <- requestWithProgress @WorkProgress @(Outcome Candidate)
+          admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome Candidate)
             recipient request options
           case admitted of
             Left issue -> publish (ReviewStopped (RequestAdmissionRefused recipient issue))
@@ -753,7 +753,7 @@ buildReviewFlow profile prepareSource owner task policy implementer checkPlan ch
 -- and cleanliness together; tryMerge retains mutation authority. Observations
 -- are fresh samples, not seals, so preparation observes the target again.
 prepareCheckSource
-  :: (Member BoundWorktree effects, Member WorktreeIntegration effects, Member Commands effects, Member Watches effects)
+  :: (Member BoundWorktree effects, Member WorktreeIntegration effects, Member Commands effects, Member Abort effects, Member Watches effects)
   => Candidate -> WorktreeEvidence -> Eff effects (Either CheckSourceRefusal ())
 prepareCheckSource exact source = do
   bound <- boundWorktree

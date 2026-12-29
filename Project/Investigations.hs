@@ -22,8 +22,9 @@ module Project.Investigations
   , Recovery (..), Failure (..), startup, saved, recover, summary, DiscardIssue (..), discardSaved
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad (foldM, unless, when)
-import Control.Monad.Freer (Eff, Member, send)
+import Control.Monad.Freer (Eff, Member)
 import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -45,11 +46,11 @@ import Tidepool.Actors.Exomonad
 import Tidepool.Aeson (FromJSON, ToJSON, Value, fromJSON, resultToEither, toJSON)
 import qualified Tidepool.Agent.Contract as A
 import Tidepool.Agent.Reply
-  ( RequestScope (..), currentRequest, attemptReply, replyRequestId, requestIdNumber )
+  ( RequestScope (..), currentRequest, reply, ReplyError, replyRequestId, requestIdNumber )
 import qualified Tidepool.Command as Cmd
 import Tidepool.Command.Types (Job (..))
 import Tidepool.Effects.Core
-  ( Commands (CommandCancelWith, CommandStatusWith), FsRead, FsWrite, Reflect
+  ( Commands, FsRead, FsWrite, Reflect
   , WorktreeAllocation, BoundWorktree, WorktreeRegistry
   , GitOid (..), GitRef (..), WorktreeHandle (handleReceipt), WorktreeReceipt (sourceHead) )
 import Tidepool.Inspection.Display (Display (..), WorkbenchDisplay (..))
@@ -79,12 +80,12 @@ propose input = do
     RequestActive target (Ticket _ endpoint) ->
       R.call endpoint (requestIdNumber (replyRequestId target), proposal input)
 
-complete :: Member Replies e => Maybe Text -> Eff e Text
+complete :: (Member Abort e, Member Replies e) => Maybe Text -> Eff e Text
 complete issue = do
   scope <- currentRequest @Ticket @Result
   case scope of
     RequestUnavailable why -> pure (shown why)
-    RequestActive target _ -> either shown absurd <$> attemptReply target (maybe Done Obstacle issue)
+    RequestActive target _ -> either shown absurd <$> tryAs @ReplyError (reply target (maybe Done Obstacle issue))
 
 decodeFinding :: FromJSON a => Finding -> Either Text a
 decodeFinding = resultToEither . fromJSON . evidence
@@ -101,7 +102,7 @@ proof check (Proposal input) = do
   -- been checked, so persist its own encoding and deduplicate on that value.
   if T.null (T.strip fact) then Left "Empty verified statement." else Right (fact, toJSON value)
 
-type Base = '[Actor, Replies, Notifications, AgentControl, Commands, FsWrite]
+type Base = '[Actor, Replies, Notifications, AgentControl, Commands, FsWrite, Abort]
 type WorkerEffects modelFamily =
   SpawnAgent modelFamily ': AgentLaunch ': BoundWorktree ': WorktreeRegistry ': WorktreeAllocation
     ': FsRead ': Reflect ': Base
@@ -124,7 +125,7 @@ data WitnessTools w extra mode = WitnessTools
 
 -- | Add the same witness protocol to a custom spec, including a file reader.
 -- The controller verifies each submission before acknowledging it.
-witnessTools :: forall w extra e. (ToJSON w, Member Replies e, Member Actor e)
+witnessTools :: forall w extra e. (ToJSON w, Member Abort e, Member Replies e, Member Actor e)
              => extra (A.AsServerT (Eff e)) -> Text -> WitnessTools w extra (A.AsServerT (Eff e))
 witnessTools tools description = WitnessTools
   { companion = tools
@@ -147,14 +148,14 @@ witnessWorkerWith :: forall w f extra.
 witnessWorkerWith selection tools description =
   math selection (Jig.mathSpec (witnessTools @w tools description))
 
-math :: (KnownFamily modelFamily, Spec tools e, Subset e '[Replies, Actor, Reflect], FromJSON a, ToJSON a)
+math :: (KnownFamily modelFamily, Spec tools e, Subset e Jig.MathEffects, FromJSON a, ToJSON a)
      => Model modelFamily -> A.AgentSpec tools e -> Text -> (a -> Either Text Text) -> Worker modelFamily
 math selection spec questionText =
   plan selection spec questionText Nothing
 
 -- | Only an exact commit is admitted. The managed fork starts from tracked
 -- content, with no working-copy changes or private state directory.
-files :: (KnownFamily modelFamily, Spec tools e, Subset e '[Replies, Actor, Reflect, FsRead], FromJSON a, ToJSON a)
+files :: (KnownFamily modelFamily, Spec tools e, Subset e Jig.InvestigatorEffects, FromJSON a, ToJSON a)
       => Model modelFamily -> A.AgentSpec tools e -> GitOid -> Text -> (a -> Either Text Text) -> Worker modelFamily
 files selection spec selected questionText =
   plan selection spec questionText (Just selected)
@@ -163,7 +164,7 @@ plan :: (KnownFamily modelFamily, Spec tools e, FromJSON a, ToJSON a)
      => Model modelFamily -> A.AgentSpec tools e -> Text -> Maybe GitOid
      -> (a -> Either Text Text) -> Worker modelFamily
 plan selection spec questionText seed check = Worker questionText seed selection
-  (spawnSubagent (FreshCtx questionText) workspace (defaultSpawnOptions selection spec))
+  (tryAs @SpawnError $ spawnSubagent (FreshCtx questionText) workspace (defaultSpawnOptions selection spec))
   (proof check)
   where workspace = maybe SameDir (ForkWorktree . atRef . GitRef . WT.renderGitOid) seed
 
@@ -223,7 +224,7 @@ data Controller mode = Controller
 
 type Handler effects = R.Handler State (R.LocalEffects Controller effects)
 type Controls e = (Member Actor e, Member Replies e, Member Notifications e,
-                   Member AgentControl e, Member Commands e, Member FsWrite e)
+                   Member AgentControl e, Member Commands e, Member FsWrite e, Member Abort e)
 
 data Handle = Handle Text (R.ActorHandle Controller)
 instance Display Handle where displayTree (Handle name _) = displayTree ("Investigation " <> name)
@@ -261,7 +262,7 @@ close handle@(Handle _ actor) = do
         Actor.Cancelled why -> Left (shown why)
         Actor.Unavailable why -> Left (shown why)
 
-type Start e = (Member Actor e, Member FsWrite e)
+type Start e = (Member Actor e, Member FsWrite e, Member Abort e)
 
 start :: (Start e, KnownFamily modelFamily)
       => AgentRef -> Text -> [Worker modelFamily] -> Eff e (Either Admission Handle)
@@ -419,7 +420,7 @@ activate plans endpoint = do
               refuse why = scheduleRetirement child . problem why . assign childId Nothing Failed
           if not (matchingFork w child) then refuse "Worker checkout differs from requested source." state
             else do
-              submitted <- requestWithProgress @Proposal @Result child
+              submitted <- tryAs @RequestError $ requestWithProgress @Proposal @Result child
                 (Ticket (prompt w) endpoint) defaultRequestOptions
               case submitted of
                 Left issue -> refuse (shown issue) (record (RequestRefusal (agentIdentity child) issue) state)
@@ -585,7 +586,7 @@ retireNext () = do
 
 startCommand :: Cmd.Command -> Submit -> Handler Base ()
 startCommand work _ = do
-  started <- Cmd.tryBackground work
+  started <- tryAs @Cmd.CommandError $ Cmd.background work
   state <- R.get
   case started of
     Left issue -> commit (problem (Cmd.renderCommandError issue) (record (CommandRefusal issue) state))
@@ -597,7 +598,7 @@ startCommand work _ = do
       case subscribed of
         Right () -> commit observed { job = Just running }
         Left issue -> do
-          result <- send (CommandCancelWith ident)
+          result <- tryAs @Cmd.CommandError (Cmd.cancel running)
           commit $ incomplete "Command completion unavailable after cancellation request."
             . problem (shown issue) . record (CommandStop running result)
             . record (SubscriptionRefusal issue) $ observed
@@ -612,7 +613,7 @@ onCommand receipt = do
       err <- readOutput running Cmd.Stderr
       -- Completion may precede release. Read the same job once, never wait.
       refreshed <- case Cmd.commandCleanup receipt of
-        Cmd.CommandRetained -> send (CommandStatusWith ident)
+        Cmd.CommandRetained -> tryAs @Cmd.CommandError (Cmd.status running)
         _ -> pure (Right (Cmd.CommandFinished receipt))
       let result = case refreshed of
             Right (Cmd.CommandFinished later)
@@ -632,9 +633,9 @@ onCommand receipt = do
 
 -- One small page per stream keeps handlers bounded for verbose commands.
 -- The original job remains available for explicit further reads.
-readOutput :: Member Commands e => Cmd.Job -> Cmd.CommandStream -> Eff e Output
+readOutput :: (Member Commands e, Member Abort e) => Cmd.Job -> Cmd.CommandStream -> Eff e Output
 readOutput running stream = do
-  result <- Cmd.tryPage running stream (Cmd.OutputSlice 0 4096)
+  result <- tryAs @Cmd.CommandError $ Cmd.readPage running stream (Cmd.OutputSlice 0 4096)
   pure $ case result of
     Left issue -> Unavailable (Cmd.renderCommandError issue)
     Right page ->
@@ -665,8 +666,8 @@ stopAll () = do
     stopped <- foldM cancelWorker stopping (workers state)
     case job state of
       Nothing -> commit stopped
-      Just running@(Job ident) -> do
-        result <- send (CommandCancelWith ident)
+      Just running -> do
+        result <- tryAs @Cmd.CommandError (Cmd.cancel running)
         let requested = record (CommandStop running result) stopped
         commit $ case result of
           Left issue -> incomplete (shown issue) (problem (shown issue) requested)

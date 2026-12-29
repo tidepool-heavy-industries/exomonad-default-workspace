@@ -51,7 +51,7 @@ defaultReviewFlowPolicy reviewerModel = ReviewFlowPolicy
             { spawnInstructions = Just instructions
             , spawnLabel = Just "review"
             }
-      spawned <- spawnSubagent (FreshCtx context) (ForkWorktree source) spawnOptions
+      spawned <- tryAs @SpawnError $ spawnSubagent (FreshCtx context) (ForkWorktree source) spawnOptions
       case spawned of
         Left issue -> pure (Left (WorkSpawnRefused issue))
         Right reviewer -> do
@@ -59,7 +59,7 @@ defaultReviewFlowPolicy reviewerModel = ReviewFlowPolicy
                 { requestLabel = Just "review"
                 , requestReporting = Silent
                 }
-          admitted <- requestWithProgress @WorkProgress @(Outcome ReviewDecision)
+          admitted <- tryAs @RequestError $ requestWithProgress @WorkProgress @(Outcome ReviewDecision)
             reviewer request requestOptions
           pure (either (Left . WorkRequestRefused reviewer) Right admitted)
   , flowCorrectionInstructions = projectPrompt "review" <>
@@ -77,7 +77,7 @@ defaultReviewFlowPolicy reviewerModel = ReviewFlowPolicy
 -- Jev routes only a supported Repair response. The original reviewer remains
 -- authoritative for Accepted, and an empty Repair still gets the bounded
 -- same-reviewer correction. Missing policy or uncertain judgment escalates.
-semanticReviewChoice :: Member Jev effects => ReviewContext -> Eff effects ReviewRouteResult
+semanticReviewChoice :: (Member Jev effects, Member Abort effects) => ReviewContext -> Eff effects ReviewRouteResult
 semanticReviewChoice context = case routeDecision context of
   Accepted _ -> pure (ReviewRouteResult HonorReview DeterministicRoute)
   Repair _ [] -> pure (ReviewRouteResult HonorReview DeterministicRoute)
@@ -88,7 +88,7 @@ semanticReviewChoice context = case routeDecision context of
           RouteCriteriaMissing)
     | otherwise -> do
         let task = routeTask context
-        response <- J.ask
+        response <- tryAs @(J.JevError J.JevCallError) $ J.ask
           (J.rawState (object
             [ "task_obligation" .= obligation task
             , "owned_paths" .= ownedPaths task

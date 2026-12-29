@@ -145,7 +145,7 @@ let packet =
              (J.alt #none "No file in this set is on the path" ("" :: Text)
                J..| J.many #file fst snd [("src/Retry.hs", "the retry loop and its backoff")])
 answer <- J.ask (J.rawState (String "one file, one preview")) packet
-display (either (const ("packet bound" :: Text)) (const "answered") answer)
+display (J.answers answer).enough.yes
 ```
 
 Parentheses around the whole chain work equally well and survive reindentation

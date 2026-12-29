@@ -53,7 +53,7 @@ collaboration = do
   assertCell owner "coalesced attention retains both unresolved questions" "case observedQuestions of { ProgressUpdate _ progress -> map questionKey (workQuestions progress) == [\"semantics\",\"product-gate\"]; _ -> False }"
   -- A separate component progresses while this review awaits its owning decision.
   void $ turn owner ("let otherTask = task \"independent-consumer\" \"Inspect an independent consumer\" [\"consumer source\"] \"return exact findings\" " <> gitOidLiteral source
-    <> "\notherAgent <- either (error . T.pack . show) pure =<< spawnSubagent (FreshCtx (taskContext otherTask)) (ForkWorktree projectHead) ((defaultSpawnOptions currentModel workspaceAgentSpec) { spawnInstructions = Just (projectPrompt \"task\"), spawnLabel = Just (taskName otherTask) })\nRight otherRequest <- request @Text otherAgent (taskContext otherTask) defaultRequestOptions")
+    <> "\notherAgent <- spawnSubagent (FreshCtx (taskContext otherTask)) (ForkWorktree projectHead) ((defaultSpawnOptions currentModel workspaceAgentSpec) { spawnInstructions = Just (projectPrompt \"task\"), spawnLabel = Just (taskName otherTask) })\notherRequest <- request @Text otherAgent (taskContext otherTask) defaultRequestOptions")
   otherActor <- activation
   void $ turn (checkActor otherActor) "respond (\"independent work finished\" :: Text)"
   void $ turn owner "independent <- pollResponse otherRequest"
@@ -62,8 +62,8 @@ collaboration = do
   script owner "project_decision_return"
   void $ notPresented "controlled presentation failure"
   void $ turn owner "failedUpdate <- pollRequestUpdate clarification\nfailedResponse <- pollResponse reviewer"
-  assertCell owner "failed steering preserves the pending review and receipt" "(case failedUpdate of { Right (UpdateNotPresented _) -> True; _ -> False }) && (case failedResponse of { ResponsePending _ -> True; _ -> False })"
-  void $ turn owner "Right supported <- updateRequest reviewer (decisionContext acceptedDecision)"
+  assertCell owner "failed steering preserves the pending review and receipt" "(case failedUpdate of { UpdateNotPresented _ -> True; _ -> False }) && (case failedResponse of { ResponsePending _ -> True; _ -> False })"
+  void $ turn owner "supported <- updateRequest reviewer (decisionContext acceptedDecision)"
   message <- present
   check "the owning return carries the exact question and incorporated source" (amendment `Text.isInfixOf` message && "semantics @" `Text.isInfixOf` message)
   void $ git (checkActor reviewer) ["merge", "--ff-only", amendment]
@@ -88,13 +88,13 @@ collaboration = do
   combinedPlan <- readFile owner "plans/feature.md"
   check "combined source contains both repaired implementation and accepted semantics" (feature == "repaired\n" && combinedPlan == "Preparation retains the open product gate.\n")
   -- An uncertain presentation fences settlement instead of silently losing steering.
-  void $ turn (checkActor reviewer) "Right uncertain <- updateRequest consumer \"Clarify the retained gate\""
+  void $ turn (checkActor reviewer) "uncertain <- updateRequest consumer \"Clarify the retained gate\""
   void $ unconfirmed "controlled lost presentation acknowledgement"
   void $ turn (checkActor reviewer) "uncertainty <- pollRequestUpdate uncertain"
-  assertCell (checkActor reviewer) "unconfirmed presentation remains explicit" "case uncertainty of { Right (UpdateUnconfirmed _) -> True; _ -> False }"
-  void $ turn (checkActor consumer) ("import Tidepool.Agent.Reply (attemptReply)\nfenced <- attemptReply sessionReply (Produced (Candidate " <> gitOidLiteral amendment <> " [] [\"open product gate\"]))")
+  assertCell (checkActor reviewer) "unconfirmed presentation remains explicit" "case uncertainty of { UpdateUnconfirmed _ -> True; _ -> False }"
+  void $ turn (checkActor consumer) ("import qualified Tidepool.Agent.Reply as Reply\nfenced <- tryAs @ReplyError $ Reply.reply sessionReply (Produced (Candidate " <> gitOidLiteral amendment <> " [] [\"open product gate\"]))")
   assertCell (checkActor consumer) "an uncertain update cannot silently settle the waiting obligation" "case fenced of { Left ReplyUpdatePending -> True; _ -> False }"
   -- Feed this same repaired, accepted and incorporated work into the next-wave improvement.
   void $ turn owner "let ResponseReady reviewAnswer = accepted\nlet Produced (Accepted reviewed) = responseValue reviewAnswer\nlet delivered = Produced (Delivered reviewed (candidateCommit (reviewedCandidate reviewed)) [\"checked combined feature and plan\"]) :: Delivery\ninspectFull (deliverySummary delivered)"
-  void $ turn owner "later <- snapshot\nlet packet = RsiInput (candidateCommit (reviewedCandidate reviewed)) \"Human requested: improve decision handoffs from this completed preparation.\" [] before later [deliverySummary delivered, \"Retained repair, accepted amendment, fresh consumer and failed/unconfirmed steering were exercised; no live usage measured.\"]\nimprovementAgent <- either (error . T.pack . show) pure =<< spawnSubagent (FreshCtx (rsiContext packet)) (ForkWorktree (atRef (GitRef (renderGitOid (rsiSource packet))))) ((defaultSpawnOptions currentModel workspaceAgentSpec) { spawnInstructions = Just (projectPrompt \"rsi\"), spawnLabel = Just \"workspace-style\" })\nRight (improvement, _) <- requestWithProgress @WorkProgress @(Outcome Candidate) improvementAgent packet defaultRequestOptions"
+  void $ turn owner "later <- snapshot\nlet packet = RsiInput (candidateCommit (reviewedCandidate reviewed)) \"Human requested: improve decision handoffs from this completed preparation.\" [] before later [deliverySummary delivered, \"Retained repair, accepted amendment, fresh consumer and failed/unconfirmed steering were exercised; no live usage measured.\"]\nimprovementAgent <- spawnSubagent (FreshCtx (rsiContext packet)) (ForkWorktree (atRef (GitRef (renderGitOid (rsiSource packet))))) ((defaultSpawnOptions currentModel workspaceAgentSpec) { spawnInstructions = Just (projectPrompt \"rsi\"), spawnLabel = Just \"workspace-style\" })\n(improvement, _) <- requestWithProgress @WorkProgress @(Outcome Candidate) improvementAgent packet defaultRequestOptions"
   checkImprovementSelection amendment

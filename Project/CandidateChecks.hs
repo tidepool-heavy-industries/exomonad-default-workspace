@@ -10,6 +10,7 @@ module Project.CandidateChecks
   , Suite, requiredFiles, resolve, runChecks, TestReceipt, testCount, summary, checks
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Char (isAlpha, isAlphaNum)
 import Data.List (nub, sort)
@@ -96,7 +97,7 @@ summary (Receipt rev rows) = renderGitOid rev <> "  " <> T.intercalate ", "
   [target spec <> " " <> T.pack (show (length names)) <> " passed (" <> T.pack (show job) <> ")"
   | (spec, job, names) <- rows]
 
-runChecks :: (Member Cmd.Commands e, Member Watches e) => GitOid -> Suite -> Eff e (Either Text TestReceipt)
+runChecks :: (Member Cmd.Commands e, Member Abort e, Member Watches e) => GitOid -> Suite -> Eff e (Either Text TestReceipt)
 runChecks rev (Suite roots plans) = go [] plans
   where
     go acc [] = pure (Right (Receipt rev (reverse acc)))

@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -7,6 +8,8 @@
 -- Like search_text, a hit is a navigation hint. Only browse opens a citation.
 module Project.CrossReferences (References, references, mentions, wireIndex, checks) where
 
+import Tidepool.Abort (Abort, tryAs)
+import Tidepool.Records (FsError)
 import Control.Monad.Freer (Eff, Member)
 import Data.Char (isAlphaNum)
 import Data.Either (isLeft)
@@ -31,7 +34,7 @@ instance JsonSchema Symbol
 data References mode = References
   { xref :: mode :- Sync (Call Symbol (Either Text (S.Page [Text]))) } deriving Generic
 
-references :: (Member Commands e, Member Watches e, Member FsRead e)
+references :: (Member Commands e, Member Watches e, Member FsRead e, Member Abort e)
            => (L.Lookup -> Eff e (Either Text ())) -> References (AsServerT (Eff e))
 references admit = References $ presentWith (either id S.present) $ syncTool
   "Find an exact symbol across the checkout. Optional within lists up to six files to compare. Name a view to retain producer, wire or consumer. Open a hit with browse to cite it." $
@@ -43,7 +46,7 @@ references admit = References $ presentWith (either id S.present) $ syncTool
       Left why -> pure (Left why)
       Right [] -> L.inspect (lookupSymbol name 4 key)
       Right paths -> do
-        panes <- raiseContextOrdered $ mapM F.readSnapshot paths
+        panes <- raiseContextOrdered $ mapM (tryAs @FsError . F.readSnapshot) paths
         let rows = zip paths (map (either (Left . T.pack . show) (Right . F.snapshotText)) panes)
         Right <$> S.single "inspection" key key (name:paths) (compareFiles name rows)
 
@@ -54,7 +57,7 @@ lookupSymbol name context key
 
 -- The joined identifier is a search seed. Only opened, verified lines count
 -- as evidence. Keep this index short enough to accompany the two claims.
-wireIndex :: (Member Commands e, Member Watches e) => Text -> Eff e Text
+wireIndex :: (Member Commands e, Member Abort e, Member Watches e) => Text -> Eff e Text
 wireIndex name = do
   hits <- either (pure . Left) L.execute (lookupSymbol name 0 "wire")
   let summary = either ("Lookup incomplete. " <>) id hits

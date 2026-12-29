@@ -12,6 +12,8 @@ module Project.BoundaryLedger
   ( Finding, Ticket, ticket, charge, submit, Ledger (snapshot, extend), ledger
   , Side (..), followUp, summarize, checks ) where
 
+import Tidepool.Abort (Abort, tryAs)
+import Tidepool.Records (FsError)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (isLeft)
 import Data.List (nub, nubBy)
@@ -66,7 +68,7 @@ ticket api = Ticket (lookupPage api) (fileClaim api)
 charge :: Member Actor e => Ticket -> L.Lookup -> Eff e Decision
 charge (Ticket route _) = R.call route
 
-submit :: (Member Actor e, Member FsRead e, Member ContextReadWrite e)
+submit :: (Member Actor e, Member FsRead e, Member Abort e, Member ContextReadWrite e)
        => Ticket -> Finding -> Eff e Decision
 submit (Ticket _ route) input = do
   verified <- case (path input, line input) of
@@ -83,7 +85,7 @@ submit (Ticket _ route) input = do
         Right claim' -> R.call route claim'
   where
     inspect name = do
-      checked <- F.readSnapshot name
+      checked <- tryAs @FsError $ F.readSnapshot name
       pure $ case checked of
         Right snap -> Right (DeadEnd name (F.snapshotPath snap))
         Left err -> Left ("Use a readable file path without notes in ruledOutPaths: " <> name <> " " <> T.pack (show err))
@@ -202,7 +204,7 @@ describe s = T.pack (show (side s)) <> " " <> case claim s of
       <> "\nAttempted " <> T.intercalate ", " (searches s ++ reverse (opened s))
   Nothing -> "no filing"
 
-summarize :: Member FsRead e => Book -> Eff e (Maybe Text, Text)
+summarize :: (Member FsRead e, Member Abort e) => Book -> Eff e (Maybe Text, Text)
 summarize rows = do
   stale <- mapM check (sites rows)
   let gaps = concat stale
@@ -211,7 +213,7 @@ summarize rows = do
   where
     dead = visited resolved rows
     check site = do
-      actual <- F.readSnapshot (P.path site)
+      actual <- tryAs @FsError $ F.readSnapshot (P.path site)
       pure $ case actual of
         Right src | F.snapshotReference src == P.reference site -> []
         _ -> ["Stale or unavailable citation " <> P.path site]

@@ -46,14 +46,14 @@ examples = do
   C.assertCell owner "lead stop is observable" "case leadResult of { Right (Left _) -> True; _ -> False }"
   collectMath <- run "math"
   C.assertCell owner "math installs only ordered domain handlers with no filesystem effects"
-    "TestJig.installed [\"recall_page\",\"square\",\"log_trial\",\"submit_root\"] [\"Replies\",\"Actor\",\"Reflect\"] solver"
+    "TestJig.installed [\"recall_page\",\"square\",\"log_trial\",\"submit_root\"] [\"Replies\",\"Actor\",\"Reflect\",\"Abort\"] solver"
   void $ C.turn owner "Right () <- R.call (recordTrial (R.client trials)) (Trial 5)\nstopAgent solverAgent"
   collectMath
   C.assertCell owner "typed trials remain visible after worker retirement" "observedTrials == [Trial 5]"
   C.assertCell owner "worker stop is observable" "case trialResult of { Right (Left _) -> True; _ -> False }"
   collectFile <- run "citation"
   C.assertCell owner "read-only investigator has no notebook or command effect"
-    "TestJig.installed [\"browse\",\"recall_page\",\"submit_line\"] [\"Replies\",\"Actor\",\"Reflect\",\"FsRead\"] reader"
+    "TestJig.installed [\"browse\",\"recall_page\",\"submit_line\"] [\"Replies\",\"Actor\",\"Reflect\",\"FsRead\",\"Abort\"] reader"
   void $ C.turn owner "stopAgent readerAgent"
   collectFile
   C.assertCell owner "file worker stop is observable" "case lineResult of { Right (Left _) -> True; _ -> False }"

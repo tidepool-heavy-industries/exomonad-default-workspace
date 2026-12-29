@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -9,6 +10,7 @@ module Project.Investigate
   , Diagnostic (..), DiagnosticGroup (..), splitDiagnostics, groupDiagnostics, diagnosticSites
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -232,16 +234,16 @@ renderMatch owned (path, line, body) =
 
 -- Foreground Bash does not capture a starting revision. Keep current worktree
 -- matches distinct from sites observed in the retained command.
-candidates :: (Member Commands effects, Member Watches effects)
+candidates :: (Member Commands effects, Member Abort effects, Member Watches effects)
   => EvidenceBudget -> [Text] -> Text -> Eff effects [Text]
 candidates budget owned term = do
-  started <- Cmd.tryStart (Cmd.argv
+  started <- tryAs @Cmd.CommandError $ Cmd.start (Cmd.argv
     ["git", "grep", "-n", "-z", "-I", "-F", "-w", "--no-color", "--no-textconv", "--threads=1",
      "-e", term, "--", "*.rs", "*.hs", "*.py"])
   case started of
     Left err -> pure [label <> " unavailable " <> clip 200 (Cmd.renderCommandError err)]
     Right job@(Job key) -> do
-      observed <- Cmd.tryObserve (Cmd.For (Cmd.seconds 10)) job
+      observed <- tryAs @Cmd.ObservationError $ Cmd.waitFor (Cmd.For (Cmd.seconds 10)) job
       let heading = label <> " session_id=" <> key
       case observed of
         Right (Cmd.CommandFinished result) -> do
@@ -269,10 +271,10 @@ candidates budget owned term = do
 
 -- | Inspect both retained streams of a failed Bash session. One optional
 -- current-tree search gathers candidate references without rerunning the check.
-investigate :: (Member Commands effects, Member Watches effects)
+investigate :: (Member Commands effects, Member Abort effects, Member Watches effects)
   => Text -> [Text] -> Eff effects Text
 investigate key owned = do
-  found <- Cmd.tryLookupJob key
+  found <- tryAs @Cmd.CommandError $ Cmd.lookupJob key
   case (found, evidenceBudget pageBudget) of
     (Left issue, _) -> pure (header <> " unavailable " <> clip 220 (Cmd.renderCommandError issue))
     (_, Left issue) -> pure (shown issue)

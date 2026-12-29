@@ -5,6 +5,7 @@
 -- | Complete stdout from an authored Git operation in the bound checkout.
 module Project.CheckedGit (Runs, Attempt, git, headOid, objectId, step, require, shown) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -13,7 +14,7 @@ import Project.Sandbox (validOid)
 import Tidepool.Actors.Exomonad (GitOid (..), Watches)
 import qualified Tidepool.Command as Cmd
 
-type Runs effects = (Member Cmd.Commands effects, Member Watches effects)
+type Runs effects = (Member Cmd.Commands effects, Member Abort effects, Member Watches effects)
 type Attempt effects a = Eff effects (Either Text a)
 
 step :: Attempt effects a -> (a -> Attempt effects b) -> Attempt effects b

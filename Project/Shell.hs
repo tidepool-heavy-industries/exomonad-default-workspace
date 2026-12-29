@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedLabels #-}
@@ -26,6 +27,7 @@ module Project.Shell
   )
 where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.Char (ord)
 import Data.Text (Text)
@@ -80,13 +82,13 @@ data Section = Section
   }
   deriving (Eq, Show)
 
-tools :: (Member Commands effects, Member Watches effects) => Command.ShellTools (AsServerT (Eff effects))
+tools :: (Member Commands effects, Member Abort effects, Member Watches effects) => Command.ShellTools (AsServerT (Eff effects))
 tools = Command.tools
 
 -- | An opt-in focus selects from the already bounded native display. The
 -- issued result handle authorizes pruning; frozen stream endpoints remain in
 -- the canonical command facts for explicit inspection without replay.
-afterTool :: (Member Jev effects, Member Reflect effects)
+afterTool :: (Member Jev effects, Member Abort effects, Member Reflect effects)
   => ToolCall -> ToolResult -> Eff effects Annotation
 afterTool call result = case (fromJSON (toolResultValue result), fromJSON (toolCallArguments call)) of
   (Success Command.ObservedCommand{}, Success Command.Execute{Command.focus = Just focus}) ->
@@ -115,7 +117,7 @@ splitSections tokens = go
     lastSplit [part] = part
     lastSplit (_ : parts) = lastSplit parts
 
-loadSections :: Member Commands effects => OutputSnapshot -> Maybe Cmd.CommandOutput -> Eff effects (Either OutputSnapshotIssue [Section])
+loadSections :: (Member Commands effects, Member Abort effects) => OutputSnapshot -> Maybe Cmd.CommandOutput -> Eff effects (Either OutputSnapshotIssue [Section])
 loadSections frozen initial = do
   out <- readFrozen frozen Cmd.Stdout (stdoutEndpoint frozen) (Cmd.commandStdout <$> initial)
   err <- readFrozen frozen Cmd.Stderr (stderrEndpoint frozen) (Cmd.commandStderr <$> initial)
@@ -138,7 +140,7 @@ assignSections streams = snd (foldl addStream (1, []) streams)
        in (offset + bytes, parts <> [(offset, offset + bytes, part)])
     number stream ident (start, end, text) = Section (SectionId ident) stream start end text
 
-readFrozen :: Member Commands effects => OutputSnapshot -> Cmd.CommandStream -> Int -> Maybe Cmd.CommandPage -> Eff effects (Either OutputSnapshotIssue Text)
+readFrozen :: (Member Commands effects, Member Abort effects) => OutputSnapshot -> Cmd.CommandStream -> Int -> Maybe Cmd.CommandPage -> Eff effects (Either OutputSnapshotIssue Text)
 readFrozen frozen stream endpoint initial = case initial of
   Nothing -> collect 0 []
   Just page
@@ -150,7 +152,7 @@ readFrozen frozen stream endpoint initial = case initial of
       | cursor >= endpoint = pure (Right (T.concat (reverse chunks)))
       | otherwise = do
           let wanted = min 65536 (endpoint - cursor)
-          page <- Cmd.tryPage (snapshotJob frozen) stream (Cmd.OutputSlice cursor wanted)
+          page <- tryAs @Cmd.CommandError $ Cmd.readPage (snapshotJob frozen) stream (Cmd.OutputSlice cursor wanted)
           case page of
             Left issue -> pure (Left (SnapshotUnavailable stream issue))
             Right raw ->
@@ -165,20 +167,20 @@ readFrozen frozen stream endpoint initial = case initial of
                             then pure (Left (SnapshotExpired stream cursor))
                             else collect (min endpoint (Cmd.outputEnd details)) (Cmd.outputText details : chunks)
 
-section :: Member Commands effects => OutputSnapshot -> SectionId -> Eff effects (Either OutputSnapshotIssue Text)
+section :: (Member Commands effects, Member Abort effects) => OutputSnapshot -> SectionId -> Eff effects (Either OutputSnapshotIssue Text)
 section frozen ident = do
   loaded <- loadSections frozen Nothing
   pure $ do
     sections <- loaded
     maybe (Left (UnknownSection ident)) (Right . sectionText) (findSection ident sections)
 
-sectionPage :: Member Commands effects => OutputSnapshot -> SectionId -> Eff effects (Either OutputSnapshotIssue Cmd.OutputPage)
+sectionPage :: (Member Commands effects, Member Abort effects) => OutputSnapshot -> SectionId -> Eff effects (Either OutputSnapshotIssue Cmd.OutputPage)
 sectionPage frozen ident = do
   loaded <- loadSections frozen Nothing
   case loaded >>= maybe (Left (UnknownSection ident)) Right . findSection ident of
     Left issue -> pure (Left issue)
     Right found -> do
-      page <- Cmd.tryPage (snapshotJob frozen) (sectionStream found) (Cmd.OutputSlice (sectionStart found) (sectionEnd found - sectionStart found))
+      page <- tryAs @Cmd.CommandError $ Cmd.readPage (snapshotJob frozen) (sectionStream found) (Cmd.OutputSlice (sectionStart found) (sectionEnd found - sectionStart found))
       pure $ case page of
         Left issue -> Left (SnapshotUnavailable (sectionStream found) issue)
         Right value

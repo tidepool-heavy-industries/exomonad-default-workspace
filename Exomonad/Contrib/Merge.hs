@@ -130,7 +130,7 @@ instance Show MergeState where
     ) : map show (mergeHistory state)
 
 type MergeEffects = R.LocalEffects Merge
-  '[Replies, Watches, BoundWorktree, WorktreeIntegration, Commands, Actor]
+  '[Replies, Watches, BoundWorktree, WorktreeIntegration, Commands, Actor, Abort]
 
 -- | Bind the integration checkout and run the supplied argv after each merge.
 -- Only a clean exit 0 can advance the optional publication branch.
@@ -274,7 +274,7 @@ branchText = maybe "no publication branch" (\(BranchName name) -> name)
 
 runIn :: Text -> [Text] -> Handler MergeState MergeEffects (Either Text Cmd.RunResult)
 runIn path arguments = do
-  started <- Cmd.tryStart (Cmd.inDirectory path (Cmd.argv arguments))
+  started <- tryAs @Cmd.CommandError $ Cmd.start (Cmd.inDirectory path (Cmd.argv arguments))
   case started of
     Left failure -> pure (Left (Text.unwords arguments <> ": " <> Cmd.renderCommandError failure))
     Right job -> Right <$> Cmd.await job

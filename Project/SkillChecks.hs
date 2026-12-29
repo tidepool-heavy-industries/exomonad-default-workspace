@@ -90,8 +90,8 @@ actorReuse = do
 
 requestRoundTrip :: Member RecipeCheck effects => CheckActor -> Eff effects Activation
 requestRoundTrip owner = do
-  void $ turn owner "let privateSkillNotebook = True\nlet input = \"typed skill request\" :: Text\nRight worker <- spawnSubagent (FreshCtx \"Reply to one typed request.\") SameDir ((defaultSpawnOptions currentModel workspaceAgentSpec) { spawnInstructions = Just (projectPrompt \"task\"), spawnLabel = Just \"skill-example\" })"
-  void $ turn owner "Right pending <- request @Text worker input defaultRequestOptions"
+  void $ turn owner "let privateSkillNotebook = True\nlet input = \"typed skill request\" :: Text\nworker <- spawnSubagent (FreshCtx \"Reply to one typed request.\") SameDir ((defaultSpawnOptions currentModel workspaceAgentSpec) { spawnInstructions = Just (projectPrompt \"task\"), spawnLabel = Just \"skill-example\" })"
+  void $ turn owner "pending <- request @Text worker input defaultRequestOptions"
   worker <- activation
   check "typed request activates the explicitly spawned worker" (checkLabel worker == "skill-example")
   refuseCell (checkActor worker) "fresh skill worker does not inherit parent notebook declarations"
@@ -121,7 +121,7 @@ actorReuseHistory owner worker = do
   void $ turn owner $ Text.unlines
     [ "import qualified Tidepool.Check"
     , "let resultsWorker = worker"
-    , "Right worker <- request @(Outcome Candidate) resultsWorker input defaultRequestOptions"
+    , "worker <- request @(Outcome Candidate) resultsWorker input defaultRequestOptions"
     , "candidateAdmission <- pollResponse worker"
     , "display (T.pack (show (requestId pending, requestId worker, candidateAdmission)))"
     , "Tidepool.Check.assertThat \"the new skill request has a distinct identity without an observed terminal refusal\" (case candidateAdmission of { ResponseUnavailable failure -> error (T.pack (show (requestId pending, requestId worker, failure))); _ -> requestId pending /= requestId worker })"
@@ -267,7 +267,7 @@ reviewProvenance = do
     "case accepted of { ResponseReady receipt -> case responseValue receipt of { Produced (Accepted checked) -> case reviewedBasis checked of { ExactScope originalBase _ _ -> originalBase == base && candidateCommit (reviewedCandidate checked) == commit; _ -> False }; _ -> False }; _ -> False }"
   -- Exact review retries retain the real scope, including when the caller offers
   -- a retained implementer: there is no implementation Task to assign to it.
-  void $ turn owner "let exact = ReviewRequest (ExactScope base [\"review-provenance.txt\"] \"exact acceptance\") (Candidate commit [] [\"remaining gate\"]) (RetainedImplementer (responseActor reviewRequest))\nRight (retry, retryProgress) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewRequest) exact defaultRequestOptions"
+  void $ turn owner "let exact = ReviewRequest (ExactScope base [\"review-provenance.txt\"] \"exact acceptance\") (Candidate commit [] [\"remaining gate\"]) (RetainedImplementer (responseActor reviewRequest))\n(retry, retryProgress) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewRequest) exact defaultRequestOptions"
   retryReviewer <- activation
   check "the exact retry activates the retained reviewer incarnation"
     (checkActor retryReviewer == checkActor reviewer)
@@ -278,7 +278,7 @@ reviewProvenance = do
   revised <- checkpoint owner "review-provenance.txt" "revised review candidate\n" "review repair fixture"
   void $ git (checkActor reviewer) ["merge", "--ff-only", revised]
   void $ turn owner ("let revisedCommit = " <> gitOidLiteral revised)
-  void $ turn owner "let question = Question \"contract\" (DesignQuestion \"plan.md\" base \"boundary\" [\"evidence\"] [] [])\nlet decision = AcceptedDecision question base \"preserve the boundary\" [\"checked\"]\nlet assigned = (task \"assigned-review\" \"review implementation\" [\"review-provenance.txt\"] \"assigned acceptance\" base) { planPath = \"plan.md\", rationale = \"retained reason\", acceptedDecisions = [decision] }\nlet assignedRequest = ReviewRequest (AssignedTask assigned) (Candidate revisedCommit [\"candidate check\"] [\"open gate\"]) OwnerRepairs\nRight (assignedReview, assignedProgress) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewRequest) assignedRequest defaultRequestOptions"
+  void $ turn owner "let question = Question \"contract\" (DesignQuestion \"plan.md\" base \"boundary\" [\"evidence\"] [] [])\nlet decision = AcceptedDecision question base \"preserve the boundary\" [\"checked\"]\nlet assigned = (task \"assigned-review\" \"review implementation\" [\"review-provenance.txt\"] \"assigned acceptance\" base) { planPath = \"plan.md\", rationale = \"retained reason\", acceptedDecisions = [decision] }\nlet assignedRequest = ReviewRequest (AssignedTask assigned) (Candidate revisedCommit [\"candidate check\"] [\"open gate\"]) OwnerRepairs\n(assignedReview, assignedProgress) <- requestWithProgress @WorkProgress @(Outcome ReviewDecision) (responseActor reviewRequest) assignedRequest defaultRequestOptions"
   assignedReviewer <- activation
   check "the assigned retry activates the retained reviewer incarnation"
     (checkActor assignedReviewer == checkActor reviewer)

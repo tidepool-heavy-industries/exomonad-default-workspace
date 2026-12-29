@@ -22,7 +22,8 @@ import qualified Project.Slots as Slots
 import Project.Lenses (byRange, recallPage)
 import qualified Project.Watchdog as W
 import Tidepool.Actors.Exomonad
-  ( AgentLaunch, Workspace(ForkWorktree), atRef, Replies, ResponseResult(responseValue),
+  ( Abort, tryAs, RequestError, SpawnError
+  , AgentLaunch, Workspace(ForkWorktree), atRef, Replies, ResponseResult(responseValue),
     defaultRequestOptions, Watches, settledResponse, await, renderGitOid, request,
     SpawnOptions(spawnLabel), SpawnContext(FreshCtx), defaultSpawnOptions, spawnSubagent )
 import Tidepool.Aeson.FromJSON (FromJSON)
@@ -57,7 +58,7 @@ reviewing = W.openRequest <> W.exactRule "review_ready" W.Repeated detect
       Just (W.Advise "Your patch and check receipt are in the first message. Use decide_review now, including the remaining concern if you cannot approve.")
     detect _ = Nothing
 
-type Reviewing = '[Replies, FsRead, Reflect, ActorContext, Notifications, Jev, Journal]
+type Reviewing = '[Replies, FsRead, Reflect, ActorContext, Notifications, Jev, Journal, Abort]
 
 reviewerSpec :: AgentSpec ReviewTools Reviewing
 reviewerSpec = defaultSpec
@@ -96,7 +97,7 @@ decide expected (Left (CheckpointNeedsRepair actual notes))
 decide _ (Left issue) = Left (T.pack (show issue))
 
 reviewAll :: (KnownFamily f, Member (SpawnAgent f) effects, Member AgentLaunch effects,
-              Member Replies effects, Member Watches effects, Member Commands effects)
+              Member Replies effects, Member Watches effects, Member Commands effects, Member Abort effects)
   => Model f -> [Check] -> Eff effects (Either Text [(Check,ReviewedCheckpoint)])
 reviewAll model batch = do
   pending <- mapM launch batch
@@ -111,13 +112,13 @@ reviewAll model batch = do
       let job = assignment check
           input = ReviewRequest (AssignedTask job) (candidate check) (RetainedImplementer (actor check))
           label = taskName job <> " review"
-      started <- spawnSubagent (FreshCtx (brief check))
+      started <- tryAs @SpawnError $ spawnSubagent (FreshCtx (brief check))
         (ForkWorktree (atRef (GitRef (renderGitOid (tip check)))))
         ((defaultSpawnOptions model reviewerSpec) {spawnLabel = Just label})
       case started of
         Left issue -> pure (Left (T.pack (show issue)))
         Right reviewer -> do
-          result <- request @(Outcome ReviewDecision) reviewer input defaultRequestOptions
+          result <- tryAs @RequestError $ request @(Outcome ReviewDecision) reviewer input defaultRequestOptions
           pure (either (Left . T.pack . show) (Right . (,,) input reviewer) result)
 
     observe (input, reviewer, reply) = do
@@ -138,7 +139,7 @@ reviewAll model batch = do
     repair (check, Changes notes) = do
       let message = "Repair your last submission, then call submit_candidate again. Reviewer findings:\n"
             <> T.unlines notes
-      result <- request @(Outcome Candidate) (actor check)
+      result <- tryAs @RequestError $ request @(Outcome Candidate) (actor check)
         (RepairTask (assignment check) (candidate check) notes)
         (defaultRequestOptions { A.requestGuidance = Just message })
       pure (either (Left . T.pack . show) (Right . recheck check) result)

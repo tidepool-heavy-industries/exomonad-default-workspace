@@ -12,6 +12,7 @@ module Project.CoordinationPatternExamples
   , exampleCases
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Jev.Operators as J
@@ -65,28 +66,27 @@ consumerCheckpointCriteria = ComparisonCriteria
   }
 
 assessReviewedCandidate
-  :: Member Jev effects
+  :: (Member Jev effects, Member Abort effects)
   => Text -> Text -> [SourceFact] -> [HandledFact]
-  -> Eff effects (Either ComparisonResult (Either (J.JevError J.JevCallError) ComparisonRun))
+  -> Eff effects (Either ComparisonResult ComparisonRun)
 assessReviewedCandidate candidate episode incoming handled =
   assessComparison reviewedCandidateCriteria (reviewedCandidateInput candidate episode incoming handled)
 
 assessConsumerCheckpoint
-  :: Member Jev effects
+  :: (Member Jev effects, Member Abort effects)
   => Text -> Text -> Text -> [SourceFact] -> [HandledFact]
-  -> Eff effects (Either ComparisonResult (Either (J.JevError J.JevCallError) ComparisonRun))
+  -> Eff effects (Either ComparisonResult ComparisonRun)
 assessConsumerCheckpoint sourceCommit consumer episode incoming handled =
   assessComparison consumerCheckpointCriteria (consumerCheckpointInput sourceCommit consumer episode incoming handled)
 
 assessComparison
-  :: Member Jev effects => ComparisonCriteria -> ComparisonInput
-  -> Eff effects (Either ComparisonResult (Either (J.JevError J.JevCallError) ComparisonRun))
+  :: (Member Jev effects, Member Abort effects) => ComparisonCriteria -> ComparisonInput
+  -> Eff effects (Either ComparisonResult ComparisonRun)
 assessComparison criteria input = case prepareComparison input of
   Left unresolved -> pure (Left unresolved)
   Right ready -> do
     response <- J.ask (comparisonState ready) (comparisonPacket criteria)
-    pure (Right (fmap (\full -> ComparisonRun full
-      (settleComparison J.careful (J.answers full).update)) response))
+    pure (Right (ComparisonRun response (settleComparison J.careful (J.answers response).update)))
 
 -- | Bounded live probes for an operator to run with Jev. These include a
 -- mixed stale/new update, exact repetition, missing evidence, a changed

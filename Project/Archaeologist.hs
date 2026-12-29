@@ -20,7 +20,8 @@ import qualified Project.Lenses as L
 import Project.Variants
 import qualified Project.Watchdog as W
 import Tidepool.Actors.Exomonad
-  ( AgentLaunch, GitOid(GitOid), Workspace(ForkWorktree), atRef, Replies,
+  ( tryAs, RequestError, SpawnError
+  , AgentLaunch, GitOid(GitOid), Workspace(ForkWorktree), atRef, Replies,
     ResponseResult(responseWorktree, responseValue), defaultRequestOptions, settledResponse,
     await, request, SpawnOptions(spawnLabel), SpawnContext(FreshCtx), defaultSpawnOptions,
     spawnSubagent )
@@ -92,12 +93,12 @@ compareSiblings model contractInput proposed = case prepareSweep contractInput p
     mapM (either (pure . Left) collect) pending
   where
     launch basis site = do
-      actor <- spawnSubagent (FreshCtx (brief basis site)) (ForkWorktree (atRef (GitRef (revision site))))
+      actor <- tryAs @SpawnError $ spawnSubagent (FreshCtx (brief basis site)) (ForkWorktree (atRef (GitRef (revision site))))
         ((defaultSpawnOptions model (reviewer basis site)) {spawnLabel = Just "variant"})
       case actor of
         Left err -> pure (Left (T.pack (show err)))
         Right child -> do
-          admitted <- request @VariantReport child (Assignment basis site) defaultRequestOptions
+          admitted <- tryAs @RequestError $ request @VariantReport child (Assignment basis site) defaultRequestOptions
           pure (either (Left . T.pack . show) (Right . (,) site) admitted)
     collect (site, pending) = do
       settled <- await (settledResponse pending)

@@ -12,6 +12,7 @@ module Exomonad.Contrib.Check.Cargo
   , focusedPassed, focusedEvidenceComplete, focusedExecution, focusedSourceAssurance, focusedResultSummary
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.List (nub, sort)
 import Data.Text (Text)
@@ -106,26 +107,26 @@ data FocusedDiagnosis = FocusedDiagnosis
 -- Run literal runner argv in the actor's checkout, appending --package,
 -- --target, --filter and --expect. The runner emits an absolute evidence.json
 -- path in the focused-test protocol; this job retains its record before exit.
-startFocusedWith :: Member Commands effects => [Text] -> Cmd.Memory -> FocusedSpec -> Eff effects (Either FocusedSetupIssue FocusedRun)
+startFocusedWith :: (Member Commands effects, Member Abort effects) => [Text] -> Cmd.Memory -> FocusedSpec -> Eff effects (Either FocusedSetupIssue FocusedRun)
 startFocusedWith runner memory spec
   | null runner = pure (Left EmptyRunner)
   | focusedExpected spec <= 0 = pure (Left (NonPositiveExpected (focusedExpected spec)))
   | otherwise = fmap (either (Left . FocusedStartRefused) (Right . FocusedRun spec)) $
-      Cmd.tryBackground (focusedCommandAfter runner memory spec [])
+      tryAs @Cmd.CommandError $ Cmd.background (focusedCommandAfter runner memory spec [])
 
 -- | Bind a focused run to an absolute checkout when a completion actor may
 -- live outside the caller's working directory.
-startFocusedInWith :: Member Commands effects => [Text] -> Text -> Cmd.Memory -> FocusedSpec -> Eff effects (Either FocusedSetupIssue FocusedRun)
-startFocusedInWith = startFocusedInUsing Cmd.tryBackground
+startFocusedInWith :: (Member Commands effects, Member Abort effects) => [Text] -> Text -> Cmd.Memory -> FocusedSpec -> Eff effects (Either FocusedSetupIssue FocusedRun)
+startFocusedInWith = startFocusedInUsing Cmd.background
 
 -- | Start invocation-owned work in an exact checkout. Await the returned run
 -- before leaving the invocation; it is never detached to an actor lifetime.
-startFocusedScopedInWith :: Member Commands effects => [Text] -> Text -> Cmd.Memory -> FocusedSpec -> Eff effects (Either FocusedSetupIssue FocusedRun)
-startFocusedScopedInWith = startFocusedInUsing Cmd.tryStart
+startFocusedScopedInWith :: (Member Commands effects, Member Abort effects) => [Text] -> Text -> Cmd.Memory -> FocusedSpec -> Eff effects (Either FocusedSetupIssue FocusedRun)
+startFocusedScopedInWith = startFocusedInUsing Cmd.start
 
 startFocusedInUsing
-  :: Member Commands effects
-  => (Cmd.Command -> Eff effects (Either Cmd.CommandError Cmd.Job))
+  :: (Member Commands effects, Member Abort effects)
+  => (Cmd.Command -> Eff effects Cmd.Job)
   -> [Text] -> Text -> Cmd.Memory -> FocusedSpec
   -> Eff effects (Either FocusedSetupIssue FocusedRun)
 startFocusedInUsing startCommand runner checkout memory spec
@@ -133,17 +134,17 @@ startFocusedInUsing startCommand runner checkout memory spec
   | focusedExpected spec <= 0 = pure (Left (NonPositiveExpected (focusedExpected spec)))
   | not ("/" `Text.isPrefixOf` checkout) = pure (Left (NonAbsoluteCheckout checkout))
   | otherwise = fmap (either (Left . FocusedStartRefused) (Right . FocusedRun spec)) $
-      startCommand (Cmd.inDirectory checkout (focusedCommandAfter runner memory spec []))
+      tryAs @Cmd.CommandError $ startCommand (Cmd.inDirectory checkout (focusedCommandAfter runner memory spec []))
 
 -- Preparation and the check execute under one job's checkout authority. The
 -- argv is executed literally; a failed prerequisite never starts the runner.
-startFocusedAfterWith :: Member Commands effects => [Text] -> Cmd.Memory -> FocusedSpec -> [Text] -> Eff effects (Either FocusedSetupIssue FocusedRun)
+startFocusedAfterWith :: (Member Commands effects, Member Abort effects) => [Text] -> Cmd.Memory -> FocusedSpec -> [Text] -> Eff effects (Either FocusedSetupIssue FocusedRun)
 startFocusedAfterWith runner memory spec preparation
   | null runner = pure (Left EmptyRunner)
   | null preparation = pure (Left EmptyPreparation)
   | focusedExpected spec <= 0 = pure (Left (NonPositiveExpected (focusedExpected spec)))
   | otherwise = fmap (either (Left . FocusedStartRefused) (Right . PreparedFocusedRun spec)) $
-      Cmd.tryBackground (focusedCommandAfter runner memory spec preparation)
+      tryAs @Cmd.CommandError $ Cmd.background (focusedCommandAfter runner memory spec preparation)
 
 focusedCommandAfter :: [Text] -> Cmd.Memory -> FocusedSpec -> [Text] -> Cmd.Command
 focusedCommandAfter runner memory spec preparation = Cmd.withMemory memory $
@@ -269,7 +270,7 @@ focusedResultSummary run result =
 -- The originating command reads its own artifact before exit. A completion
 -- actor may observe the job without being able to open the originating
 -- actor's checkout. The terminal output must be complete to prove the JSON.
-collectFocused :: (Member Commands effects, Member Watches effects) => FocusedRun -> Eff effects FocusedResult
+collectFocused :: (Member Commands effects, Member Abort effects, Member Watches effects) => FocusedRun -> Eff effects FocusedResult
 collectFocused run = do
   let spec = runSpec run
       job = runJob run

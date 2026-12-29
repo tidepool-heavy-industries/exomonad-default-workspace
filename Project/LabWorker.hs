@@ -7,6 +7,7 @@
 
 module Project.LabWorker (labWorker, Question (..), checks) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (isLeft, isRight)
 import Data.Maybe (fromMaybe)
@@ -120,7 +121,7 @@ markers records activeResults = case filter (`elem` activeResults) records of
     : (b,"Control and witness matched on these inputs.") : [(row,"") | row <- rest]
   _ -> Left "Folding needs two matching results still open. Previously folded pairs stay retired."
 
-finish :: (Member Actor e, Member Replies e) => Complete -> Eff e Text
+finish :: (Member Actor e, Member Abort e, Member Replies e) => Complete -> Eff e Text
 finish (Complete problem) = do
   scope <- active
   case scope of

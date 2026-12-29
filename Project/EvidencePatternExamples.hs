@@ -17,6 +17,7 @@ module Project.EvidencePatternExamples
   , runCommandCase, runReviewCase
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -84,11 +85,11 @@ commandState = J.state
 -- This returns the full response, including raw distributions, diagnostics,
 -- resolved model and usage. Policy is applied afterwards by the caller.
 runCommandCase
-  :: Member Jev effects
-  => Eff effects (Either (J.JevError J.JevCallError) (J.Response (J.Packet (EvidencePacket Diagnostic) J.Answers)))
+  :: (Member Jev effects, Member Abort effects)
+  => Eff effects (J.Response (J.Packet (EvidencePacket Diagnostic) J.Answers))
 runCommandCase = J.ask commandState commandPacket
 
--- Exact spans already present at the shared package's baseline commit.
+-- Historical source quoted verbatim at the cited commit, including its command API.
 reviewEvidence :: [Evidence ReviewSource]
 reviewEvidence =
   [ Evidence "budget" "eb73928 Project/RetainedEvidence.hs lines 19-22"
@@ -151,6 +152,6 @@ sourceRows rows =
   ]
 
 runReviewCase
-  :: Member Jev effects
-  => Eff effects (Either (J.JevError J.JevCallError) (J.Response (J.Packet (EvidencePacket ReviewSource) J.Answers)))
+  :: (Member Jev effects, Member Abort effects)
+  => Eff effects (J.Response (J.Packet (EvidencePacket ReviewSource) J.Answers))
 runReviewCase = J.ask reviewState reviewPacket

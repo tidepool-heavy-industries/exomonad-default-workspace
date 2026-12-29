@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -10,6 +11,8 @@ module Project.Browse
   , resolve, selectPage, readPage, fileDomain, expectedFile, batchBudget
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
+import Tidepool.Records (FsError)
 import Control.Monad.Freer (Eff, Member)
 import Data.List (nub)
 import Data.List.NonEmpty (NonEmpty(..))
@@ -140,14 +143,14 @@ selectPage budget (Input name file start end) reference body
 
 -- Capture the complete batch before replacing anything. Repeated ranges
 -- of one path share a single snapshot.
-readPage :: Member FsRead effects
+readPage :: (Member FsRead effects, Member Abort effects)
          => Request -> Eff (ContextOrderedEffects effects) (Either Text Page)
 readPage request@(Request _ _ _ _ extra) =
   case resolve request >>= selections of
     Left problem -> pure (Left problem)
     Right (name, ranges, budget) -> do
       let files = nub [file | Input _ file _ _ <- ranges]
-      snapshots <- raiseContextOrdered $ mapM File.readSnapshot files
+      snapshots <- raiseContextOrdered $ mapM (tryAs @FsError . File.readSnapshot) files
       let captured = zip files snapshots
           select p@(Input _ file _ _) = case lookup file captured of
             Just (Right snapshot) -> selectPage budget p (File.snapshotReference snapshot) (File.snapshotText snapshot)

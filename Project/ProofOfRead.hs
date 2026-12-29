@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -6,6 +7,8 @@
 module Project.ProofOfRead
   ( Citation, cite, citePair, path, number, source, reference, checks ) where
 
+import Tidepool.Abort (Abort, tryAs)
+import Tidepool.Records (FsError)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (isLeft)
 import Data.Text (Text)
@@ -39,7 +42,7 @@ instance Show Citation where
 
 type Result = Either Text Citation
 
-cite :: (Member FsRead e, Member ContextReadWrite e) => Text -> Int -> Eff e Result
+cite :: (Member FsRead e, Member Abort e, Member ContextReadWrite e) => Text -> Int -> Eff e Result
 cite file n = do
   pages <- S.open B.fileDomain
   reader <- open (S.active pages) file
@@ -47,7 +50,7 @@ cite file n = do
 
 -- Both locations use one view of the actor's slots. Reuse the observation
 -- when a declaration and its caller live in the same file.
-citePair :: (Member FsRead e, Member ContextReadWrite e)
+citePair :: (Member FsRead e, Member Abort e, Member ContextReadWrite e)
          => (Text, Int) -> (Text, Int) -> Eff e (Result, Result)
 citePair (a,i) (b,j) = do
   pages <- S.active <$> S.open B.fileDomain
@@ -55,11 +58,11 @@ citePair (a,i) (b,j) = do
   right <- if a == b then pure left else open pages b
   pure (left i, right j)
 
-open :: Member FsRead e => [S.Entry B.Observation] -> Text -> Eff e (Int -> Result)
+open :: (Member FsRead e, Member Abort e) => [S.Entry B.Observation] -> Text -> Eff e (Int -> Result)
 open pages file = case readsFor file pages of
   [] -> pure (const (Left (missing file)))
   views -> do
-    snapshot <- F.readSnapshot file
+    snapshot <- tryAs @FsError $ F.readSnapshot file
     pure $ case snapshot of
       Left problem -> const (Left (T.pack (show problem)))
       Right actual -> verify file views actual

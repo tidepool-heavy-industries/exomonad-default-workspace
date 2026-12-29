@@ -31,14 +31,14 @@ preparationCompletion = do
 
   assertCell owner "retained read refuses zero byte budget"
     "evidenceBudget 0 == Left (InvalidEvidenceBudget 0)"
-  void $ turn owner "Right allowance <- pure (evidenceBudget 64)\nrecovered <- recoverRetained allowance badJob\nRight expectedStderr <- Cmd.tryPage badJob Cmd.Stderr (Cmd.OutputSlice 0 64)"
+  void $ turn owner "Right allowance <- pure (evidenceBudget 64)\nrecovered <- recoverRetained allowance badJob\nexpectedStderr <- Cmd.readPage badJob Cmd.Stderr (Cmd.OutputSlice 0 64)"
   assertCell owner "bounded pages recover the failed job without resubmission"
     "retainedJob recovered == badJob && retainedStatus recovered == Cmd.CommandFinished badReceipt && streamStop (retainedStdout recovered) == StreamComplete && streamStop (retainedStderr recovered) == StreamComplete && T.concat (map Cmd.pageText (streamPages (retainedStderr recovered))) == \"failure-diagnostic\" && streamPages (retainedStderr recovered) == [expectedStderr] && all (\\page -> not (Cmd.outputLossy (Cmd.pageDetails page)) && Cmd.outputLostBytes (Cmd.pageDetails page) == 0) (streamPages (retainedStderr recovered))"
   void $ turn owner $ Text.unlines
     [ "largeResult <- Cmd.quiet (Cmd.run (Cmd.withMemory (Cmd.MiB 64) (Cmd.argv [\"sh\", \"-c\", \"printf abcdefghij\"])))"
     , "Right tiny <- pure (evidenceBudget 4)"
     , "small <- recoverRetained tiny (Cmd.job largeResult)"
-    , "Right expectedSmall <- Cmd.tryPage (Cmd.job largeResult) Cmd.Stdout (Cmd.OutputSlice 0 4)"
+    , "expectedSmall <- Cmd.readPage (Cmd.job largeResult) Cmd.Stdout (Cmd.OutputSlice 0 4)"
     ]
   assertCell owner "retained page reading stops at the requested byte budget"
     "retainedJob small == Cmd.job largeResult && streamStop (retainedStdout small) == StreamBudgetReached && case streamPages (retainedStdout small) of { [page] -> page == expectedSmall && Cmd.pageText page == \"abcd\" && Cmd.outputStart (Cmd.pageDetails page) == 0 && Cmd.outputEnd (Cmd.pageDetails page) == 4 && Cmd.outputAvailableEnd (Cmd.pageDetails page) == 10; _ -> False }"

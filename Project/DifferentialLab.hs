@@ -19,7 +19,8 @@ import qualified Project.Sandbox as Box
 import qualified Project.Watchdog as W
 import qualified Tidepool.Actor.Record as R
 import Tidepool.Actors.Exomonad
-  ( AgentLaunch, Actor, Workspace(ForkWorktree), atRef, GitOid, Replies, renderGitOid
+  ( tryAs, RequestError, SpawnError
+  , AgentLaunch, Actor, Workspace(ForkWorktree), atRef, GitOid, Replies, renderGitOid
   , agentIdentity, responseExecution, responseValue, responseWorktree
   , executionActorId, executionActorIncarnation
   , RequestOptions(requestLabel, requestGuidance), defaultRequestOptions
@@ -59,14 +60,14 @@ investigate model plan topic
   | null files || not (all (\file -> Box.sourcePath file && file `elem` L.sources source) files) =
       pure "Select visible files from the control program."
   | otherwise = do
-      admitted <- spawnSubagent (FreshCtx brief) (ForkWorktree (atRef (GitRef (renderGitOid rev))))
+      admitted <- tryAs @SpawnError $ spawnSubagent (FreshCtx brief) (ForkWorktree (atRef (GitRef (renderGitOid rev))))
         ((defaultSpawnOptions model (labWorker plan)) {spawnLabel = Just "experiment"})
       case admitted of
         Left err -> pure (shown err)
         Right worker -> do
           owner <- R.start (L.ledger plan worker)
           let api = R.client owner
-          issued <- request @L.Finding worker (L.ticket api)
+          issued <- tryAs @RequestError $ request @L.Finding worker (L.ticket api)
             (defaultRequestOptions {requestGuidance = Just guidance, requestLabel = Just "experiment"})
           outcome <- case issued of
             Left err -> pure (Left (shown err))

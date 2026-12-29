@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -14,6 +15,7 @@ module Project.Lenses
   , HistoryQuery(..), historyRecipe, recipeSlot
   ) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.Char (isHexDigit)
 import Data.Maybe (fromMaybe)
@@ -62,7 +64,7 @@ data Views = SingleSlot | ByFile | ByRange
 data Lookup = Discovery Text | OpenSource Text | Recall deriving (Eq, Show)
 
 inspection, comparingFiles ::
-  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Reflect effects)
+  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Abort effects, Member Reflect effects)
   => Inspection (AsServerT (Eff effects))
 inspection = inspectionWith SingleSlot (const (pure (Right ())))
 comparingFiles = inspectionWith ByFile (const (pure (Right ())))
@@ -70,7 +72,7 @@ comparingFiles = inspectionWith ByFile (const (pure (Right ())))
 -- Debit the task's allowance before reading, including unsuccessful lookups.
 -- One browse invocation has a single shared display budget across its ranges.
 inspectionWith :: forall effects.
-  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Reflect effects)
+  (Member Commands effects, Member Watches effects, Member FsRead effects, Member Abort effects, Member Reflect effects)
   => Views -> (Lookup -> Eff effects (Either Text ()))
   -> Inspection (AsServerT (Eff effects))
 inspectionWith view admit = Inspection
@@ -130,7 +132,7 @@ recallWith admit = presentWith (either id id) $ syncTool
   \request -> raiseContextOrdered (admit >>= either (pure . Left) (const (Slots.recall request)))
 
 -- Keep the exact argv with each successful observation for historical recall.
-inspect :: (Member Commands effects, Member Watches effects)
+inspect :: (Member Commands effects, Member Abort effects, Member Watches effects)
         => Either Text Recipe -> Eff (ContextOrderedEffects effects) (Either Text Page)
 inspect (Left reason) = pure (Left reason)
 inspect (Right recipe@(Recipe kind name args)) = do
@@ -280,15 +282,15 @@ includeGlob raw = do
 -- Limit synchronous waits to the same ten seconds as Project.Investigate.
 -- The invocation owns cancellation on timeout. Reserve up to four UTF-8
 -- bytes per displayed character independently on each stream.
-execute :: (Member Commands effects, Member Watches effects) => Recipe -> Eff effects (Either Text Text)
+execute :: (Member Commands effects, Member Abort effects, Member Watches effects) => Recipe -> Eff effects (Either Text Text)
 execute recipe = Cmd.quiet $ case evidenceBudget (4 * Slots.pageBudget) of
   Left issue -> pure (Left (T.pack (show issue)))
   Right budget -> do
-    started <- Cmd.tryStart (Cmd.argv (arguments recipe))
+    started <- tryAs @Cmd.CommandError $ Cmd.start (Cmd.argv (arguments recipe))
     case started of
       Left err -> pure (Left (Cmd.renderCommandError err))
       Right job -> do
-        status <- Cmd.tryObserve (Cmd.For (Cmd.seconds 10)) job
+        status <- tryAs @Cmd.ObservationError $ Cmd.waitFor (Cmd.For (Cmd.seconds 10)) job
         case status of
           Left err -> pure (Left (T.pack (show err)))
           Right (Cmd.CommandFinished _) -> finish recipe <$> recoverRetained budget job

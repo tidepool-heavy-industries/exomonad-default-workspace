@@ -28,7 +28,7 @@ The first typed request or a human message activates it. Here `worker` is an
 selects the reply type, and `input :: Text` is raw request input:
 
 ```haskell
-Right pending <- request @Text worker input defaultRequestOptions
+pending <- request @Text worker input defaultRequestOptions
 Right reply <- await (result pending)
 display reply
 ```

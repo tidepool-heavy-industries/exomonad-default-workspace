@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedLabels #-}
 {-# LANGUAGE OverloadedRecordDot #-}
@@ -14,6 +15,7 @@ module Project.Sift
   )
 where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad (forM)
 import Control.Monad.Freer (Eff, Member)
 import Data.Char (ord)
@@ -49,7 +51,7 @@ data Ranked = Ranked Section Double
 -- | Select the sections of @text@ most relevant to @focus@, bounded by
 -- @budget@ bytes. Text that already fits the budget is returned whole,
 -- without asking Jev.
-sift :: (Member Jev effects, Member Reflect effects) => Text -> Int -> Text -> Eff effects Text
+sift :: (Member Jev effects, Member Abort effects, Member Reflect effects) => Text -> Int -> Text -> Eff effects Text
 sift focus budget text
   | utf8Bytes text <= budget = pure text
   | otherwise = do
@@ -105,7 +107,7 @@ mapAccum step state (value : values) =
       (final, rest) = mapAccum step next values
    in (final, result : rest)
 
-scoreSections :: Member Jev effects => Text -> Text -> [Section] -> Eff effects (Either Text [Ranked])
+scoreSections :: (Member Jev effects, Member Abort effects) => Text -> Text -> [Section] -> Eff effects (Either Text [Ranked])
 scoreSections focus recent sections = do
   let scoreable = filter sectionScored sections
       batches = chunksOf questionsPerRequest scoreable
@@ -115,7 +117,7 @@ scoreSections focus recent sections = do
       (<> map (\section' -> Ranked section' (-1)) (filter (not . sectionScored) sections))
       (fmap concat (sequence answers))
 
-scoreBatch :: Member Jev effects => Text -> Text -> [Section] -> Eff effects (Either Text [Ranked])
+scoreBatch :: (Member Jev effects, Member Abort effects) => Text -> Text -> [Section] -> Eff effects (Either Text [Ranked])
 scoreBatch focus recent rows = do
   let world =
         J.rawState
@@ -146,7 +148,7 @@ scoreBatch focus recent rows = do
                     rubric
             )
             rows
-  answer <- J.ask world packet
+  answer <- tryAs @(J.JevError J.JevCallError) $ J.ask world packet
   pure $ case answer of
     Left failure -> Left (T.pack (show failure))
     Right response ->

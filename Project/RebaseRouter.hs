@@ -86,7 +86,7 @@ data RebaseRouter mode = RebaseRouter
 
 type RebaseRouterEffects = R.LocalEffects RebaseRouter
   '[ Replies, Watches, BoundWorktree, WorktreeRegistry, RepoEvent, Commands, Actor
-   , Notifications, Jev, Journal, Sleep
+   , Notifications, Jev, Journal, Sleep, Abort
    ]
 
 data RebaseFacts = RebaseFacts
@@ -305,7 +305,7 @@ judgeAndRoute newHead rows = do
   judgments <- if null ambiguous
     then pure (Right Map.empty)
     else do
-      result <- J.ask (J.rawState (object
+      result <- tryAs @(J.JevError J.JevCallError) $ J.ask (J.rawState (object
           [ "new_head" .= newHead
           , "children" .=
               [ object [ "label" .= label, "behind" .= factsBehind facts

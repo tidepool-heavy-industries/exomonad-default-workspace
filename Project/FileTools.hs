@@ -7,6 +7,7 @@
 -- handler can retrieve historical pages from any Project.Slots domain.
 module Project.FileTools (FileTools, tools) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import GHC.Generics (Generic)
@@ -26,7 +27,7 @@ data FileTools mode = FileTools
   }
   deriving (Generic)
 
-tools :: (Member FsRead effects, Member FsWrite effects, Member Reflect effects)
+tools :: (Member FsRead effects, Member Abort effects, Member FsWrite effects, Member Reflect effects)
   => FileTools (AsServerT (Eff effects))
 tools = FileTools
   { browse = presentWith (either id Slots.present) $ syncTool

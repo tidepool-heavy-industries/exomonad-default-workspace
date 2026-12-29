@@ -5,6 +5,7 @@
 
 module Project.Tools (WorkspaceTools, CodingTools, Toolset (..), tools, withFileTools) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import GHC.Generics (Generic)
 import Tidepool.Agent.Watch (Watches)
@@ -34,7 +35,7 @@ type CodingTools effects = Toolset (CodingNotebook effects)
 tools ::
   ( KnownToolEffects effects, ConcurrentEffects effects
   , Member Commands effects, Member Watches effects, Member Console effects, Member Jev effects, Member Reflect effects
-  , Member Replies effects, Member BoundWorktree effects
+  , Member Abort effects, Member Replies effects, Member BoundWorktree effects
   ) =>
   WorkspaceTools effects (AsServerT (Eff effects))
 tools = Toolset {notebook = haskellTools, shell = Shell.tools, review = ReviewTools.tools, reload = standardReload}
@@ -48,7 +49,7 @@ data CodingNotebook effects mode = CodingNotebook
   deriving (Generic)
 
 withFileTools :: forall effects.
-  (Member FsRead effects, Member FsWrite effects, Member Reflect effects) =>
+  (Member FsRead effects, Member Abort effects, Member FsWrite effects, Member Reflect effects) =>
   AgentSpec (WorkspaceTools effects) effects -> AgentSpec (CodingTools effects) effects
 withFileTools spec = spec {specTools = api {notebook = coding}}
   where

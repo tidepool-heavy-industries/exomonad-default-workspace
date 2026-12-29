@@ -11,6 +11,7 @@ module Exomonad.Contrib.CheckPlan
   , startCheckPlan, startCheckPlanInto, readCheckPlan, planPassed, planSummary
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad (forM, forM_)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
@@ -32,14 +33,14 @@ data GateStart
 -- child bound to a managed checkout use the same evidence path: the original
 -- job's terminal output. The watcher never opens a second actor's files.
 startGate
-  :: (Member Actor effects, Member Commands effects)
+  :: (Member Actor effects, Member Commands effects, Member Abort effects)
   => [Text] -> AgentRef -> Text -> Cmd.Memory -> FocusedSpec -> Eff effects GateStart
 startGate runner owner name memory spec = do
   startFocusedWith runner memory spec >>= attachGate owner name
 
 -- One original job retains prerequisite and test evidence in the owner checkout.
 startPreparedGate
-  :: (Member Actor effects, Member Commands effects)
+  :: (Member Actor effects, Member Commands effects, Member Abort effects)
   => [Text] -> AgentRef -> Text -> Cmd.Memory -> FocusedSpec -> [Text] -> Eff effects GateStart
 startPreparedGate runner owner name memory spec preparation =
   startFocusedAfterWith runner memory spec preparation >>= attachGate owner name
@@ -115,20 +116,20 @@ data PlanReport = PlanReport
 -- | Validate names before submission, retain every start result, and attach
 -- one aggregate watcher to admitted jobs. A refused start is never retried.
 startCheckPlan
-  :: (Member Actor effects, Member Commands effects)
+  :: (Member Actor effects, Member Commands effects, Member Abort effects)
   => AgentRef -> GitOid -> [PlanCheck]
   -> Eff effects (Either CheckSetupIssue PlanStart)
 startCheckPlan owner = startCheckPlanWith (watchChecksWithRefusals owner NotifySummary)
 
 -- Deliver terminal evidence to an actor continuation without a model notice.
 startCheckPlanInto
-  :: (Member Actor effects, Member Commands effects)
+  :: (Member Actor effects, Member Commands effects, Member Abort effects)
   => R.Send CheckState -> GitOid -> [PlanCheck]
   -> Eff effects (Either CheckSetupIssue PlanStart)
 startCheckPlanInto destination = startCheckPlanWith (\_ -> watchChecksInto destination)
 
 startCheckPlanWith
-  :: (Member Actor effects, Member Commands effects)
+  :: (Member Actor effects, Member Commands effects, Member Abort effects)
   => ([(Text, FocusedSetupIssue)] -> [(Text, FocusedRun)]
       -> Eff effects (Either CheckSetupIssue (R.ActorHandle CheckActor)))
   -> GitOid -> [PlanCheck] -> Eff effects (Either CheckSetupIssue PlanStart)

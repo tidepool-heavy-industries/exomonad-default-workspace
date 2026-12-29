@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE OverloadedLabels #-}
@@ -8,6 +9,7 @@
 -- | Choose and execute a read-only investigation against Git or retained docs.
 module Project.Repository (answer) where
 
+import Tidepool.Abort (Abort, tryAs)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -18,10 +20,10 @@ import qualified Project.Search as Search
 import Tidepool.Agent.Watch (Watches)
 import Tidepool.Effects.Core (Commands, Jev)
 
-answer :: (Member Jev effects, Member Commands effects, Member Watches effects)
+answer :: (Member Jev effects, Member Abort effects, Member Commands effects, Member Watches effects)
   => Either Text [Search.Passage] -> Text -> Eff effects Text
 answer docs query = do
-  decision <- J.ask1 (J.state (#query := query))
+  decision <- tryAs @(J.JevError J.JevCallError) $ J.ask1 (J.state (#query := query))
     (J.choice "Which available investigation fits the query?"
       (J.alt #history "The query asks which commit introduced, fixed, or changed something"
           (History.inspectHistory query)

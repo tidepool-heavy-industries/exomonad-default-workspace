@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
@@ -61,7 +62,7 @@ data SlowCommandWatch mode = SlowCommandWatch
   , slowCompleted :: mode :- Event Cmd.CommandResult
   } deriving Generic
 
-type SlowEffects = R.LocalEffects SlowCommandWatch '[Commands, Watches, Notifications, Actor, Jev]
+type SlowEffects = R.LocalEffects SlowCommandWatch '[Commands, Watches, Notifications, Actor, Jev, Abort]
 
 -- The diagnostic can use effects but cannot edit the watcher's private state.
 type SlowHandler = Eff SlowEffects
@@ -111,8 +112,8 @@ watchSlowCommand owner context job thresholdMilliseconds diagnosticCharacters re
                         Cmd.CommandFinished result ->
                           R.modify' (\state -> state { slowCompletion = Just result })
                         _ -> do
-                          stdoutPage <- Cmd.tryPage job Cmd.Stdout Cmd.OutputBeginning
-                          stderrPage <- Cmd.tryPage job Cmd.Stderr Cmd.OutputBeginning
+                          stdoutPage <- tryAs @Cmd.CommandError $ Cmd.readPage job Cmd.Stdout Cmd.OutputBeginning
+                          stderrPage <- tryAs @Cmd.CommandError $ Cmd.readPage job Cmd.Stderr Cmd.OutputBeginning
                           diagnosis <- raise (render (SlowObservation job latest stdoutPage stderrPage))
                           let diagnostic = Text.take diagnosticCharacters diagnosis
                           beforeNotice <- Cmd.quiet $ Cmd.observe (Cmd.Observation (Cmd.For (Cmd.milliseconds 0)) 0) job

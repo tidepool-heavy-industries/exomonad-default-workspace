@@ -182,7 +182,7 @@ openBaselineEpisode owner = do
 -- collector admits one accepted change; it is not a reusable episode service.
 -- An update failure is retained; it does not create a replacement request.
 beginBaselineEpisode
-  :: (Member Replies effects, Member Actor effects)
+  :: (Member Abort effects, Member Replies effects, Member Actor effects)
   => OpenedEpisode -> BaselineChange -> [Affected result]
   -> Eff effects (Either Text EpisodeHandle)
 beginBaselineEpisode opened change affected = case validate change affected of
@@ -193,7 +193,7 @@ beginBaselineEpisode opened change affected = case validate change affected of
       then pure (Left "episode already began")
       else do
         rows <- forM affected $ \target -> do
-          receipt <- updateRequest (affectedResponse target) (incorporationUpdate change target)
+          receipt <- tryAs @ReplyError $ updateRequest (affectedResponse target) (incorporationUpdate change target)
           pure OwnerState
             { ownerLabel = affectedLabel target
             , ownerAgent = openedOwner opened
@@ -224,10 +224,10 @@ incorporationUpdate change target = decisionContext (baselineDecision change) <>
 -- | One owning cell refreshes every accepted delivery. Poll results remain
 -- separate from the worker's incorporation report and later source checks.
 refreshBaselineEpisode
-  :: (Member Replies effects, Member Actor effects)
+  :: (Member Abort effects, Member Replies effects, Member Actor effects)
   => EpisodeHandle -> Eff effects [(Text, ReportResult)]
 refreshBaselineEpisode handle = forM (episodeUpdates handle) $ \(label, update) -> do
-  observed <- pollRequestUpdate update
+  observed <- tryAs @ReplyError $ pollRequestUpdate update
   accepted <- R.call (observedUpdate (R.client (episodeActor handle))) (label, observed)
   pure (label, accepted)
 
@@ -326,12 +326,12 @@ exactOwners question = map affectedLabel . filter ((== question) . affectedQuest
 -- declared owners. Only an unmapped question consults Jev. Doubt or multiple
 -- plausible owners stays unresolved for the parent.
 routeQuestion
-  :: (Member Jev effects, Member Notifications effects)
+  :: (Member Jev effects, Member Abort effects, Member Notifications effects)
   => AgentRef -> Question -> [Affected result] -> Eff effects (Either Text [Text])
 routeQuestion parent question affected = case exactOwners question affected of
   owners@(_ : _) -> pure (Right owners)
   [] -> do
-    answer <- J.ask (J.rawState (object
+    answer <- tryAs @(J.JevError J.JevCallError) $ J.ask (J.rawState (object
       [ "question" .= show question
       , "owners" .= [(affectedLabel row, obligation (affectedTask row)) | row <- affected]
       ]))

@@ -25,7 +25,7 @@ import qualified Project.InvestigationsStore as S
 import qualified Project.Jig as Jig
 import qualified Tidepool.Agent.Contract as A
 import Tidepool.Actors.Exomonad
-  ( Actor, Replies, AgentRef, agentIdentity, StopOutcome (..), Model, KnownFamily
+  ( Abort, Actor, Replies, AgentRef, agentIdentity, StopOutcome (..), Model, KnownFamily
   , SpawnError (..), SpawnRetainedResources (..), SpawnCleanup (..) )
 import Tidepool.Aeson (Value (..), object, (.=), toJSON)
 import qualified Tidepool.Check as C
@@ -33,11 +33,11 @@ import Tidepool.Effects.Core (FsRead)
 
 -- A constrained notebook lets a model-free driver exercise both progress
 -- paths. The shipped child example has only its compiled handlers.
-type DemoEffects = '[Replies, Actor]
+type DemoEffects = '[Replies, Actor, Abort]
 demoSpec :: A.AgentSpec (A.ConcurrentHaskellTools DemoEffects) DemoEffects
 demoSpec = A.defaultConcurrentWorkbenchSpec
 
-type FileEffects = '[Replies, Actor, FsRead]
+type FileEffects = '[Replies, Actor, FsRead, Abort]
 fileSpec :: A.AgentSpec (A.ConcurrentHaskellTools FileEffects) FileEffects
 fileSpec = A.defaultConcurrentWorkbenchSpec
 
@@ -296,14 +296,14 @@ authority = do
     [ "import qualified Tidepool.File as File"
     , "import Tidepool.Records (FsError (..))"
     , "tracked <- File.readSnapshot \".exomonad/AgentSpec.hs\""
-    , "privateFile <- File.readSnapshot \".exomonad/state/investigations/files.json\""
+    , "privateFile <- tryAs @FsError $ File.readSnapshot \".exomonad/state/investigations/files.json\""
     ]
   C.assertCell reader "the reader sees tracked content and no private controller snapshot"
-    "case (tracked, privateFile) of { (Right _, Left (FsNotFound _)) -> True; _ -> False }"
+    "case privateFile of { Left (FsNotFound _) -> True; _ -> False }"
   C.refuseCell reader "a file worker cannot create files"
     "writeAttempt <- File.createFile \"unwanted\" \"text\""
   C.refuseCell reader "a file worker cannot launch commands"
-    "jobAttempt <- Cmd.tryBackground (Cmd.argv [\"true\"])"
+    "jobAttempt <- Cmd.background (Cmd.argv [\"true\"])"
   void $ C.turn reader "respond (I.Final (I.proposal (IE.Change 3 2)))"
   C.awaitCellBy owner "the submitted checkout and worker identity match the selected source"
     "\\s -> I.phase (I.snapshot s) == I.Completed && length (I.findings (I.snapshot s)) == 1 && IC.released 1 s"

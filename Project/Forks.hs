@@ -6,6 +6,7 @@ module Project.Forks
   , SubmissionProblem (..), CandidateProblem (..)
   ) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Either (partitionEithers)
 import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
@@ -29,20 +30,20 @@ atSource job = (ForkWorktree (atRef (GitRef (renderGitOid (taskSource job)))), j
 
 forkTasks
   :: (KnownFamily modelFamily, Member (SpawnAgent modelFamily) effects,
-      Member AgentLaunch effects, Member Replies effects)
+      Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => Model modelFamily -> [Task] -> Eff effects [CandidateAdmission]
 forkTasks model = admitFreshCandidates model . map atSource
 
 forkTasksUsing
-  :: Member Replies effects
-  => (Workspace -> Task -> Eff effects (Either SpawnError AgentRef))
+  :: (Member Abort effects, Member Replies effects)
+  => (Workspace -> Task -> Eff effects AgentRef)
   -> [Task] -> Eff effects [CandidateAdmission]
 forkTasksUsing spawn = admitFreshUsing spawn . map atSource
 
 -- Capture explicitly when a task needs the lead's notebook or conversation.
 forkTasksWithContext
   :: (KnownFamily modelFamily, Member (ForkAgent modelFamily) effects,
-      Member AgentLaunch effects, Member Replies effects)
+      Member AgentLaunch effects, Member Abort effects, Member Replies effects)
   => Model modelFamily -> [Task] -> Eff effects (Either CheckpointRefusal CandidateAdmissions)
 forkTasksWithContext model = admitCandidates model . map atSource
 

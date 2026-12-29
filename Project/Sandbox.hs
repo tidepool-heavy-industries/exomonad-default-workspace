@@ -7,6 +7,7 @@
 -- is mounted in the process that runs candidate code.
 module Project.Sandbox (runAt, python, sourcePath, validOid) where
 
+import Tidepool.Abort (Abort)
 import Control.Monad.Freer (Eff, Member)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -15,7 +16,7 @@ import qualified Project.Lenses as L
 import Tidepool.Actors.Exomonad (GitOid, Watches, renderGitOid)
 import qualified Tidepool.Command as Cmd
 
-type Runs e = (Member Cmd.Commands e, Member Watches e)
+type Runs e = (Member Cmd.Commands e, Member Abort e, Member Watches e)
 type Result = Either Text (Cmd.Job, Text)
 
 -- Only select literal paths. Subtrees are checked again during extraction.
