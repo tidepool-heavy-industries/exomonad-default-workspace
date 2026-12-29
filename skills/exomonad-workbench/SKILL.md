@@ -14,12 +14,14 @@ later declaration groups and statements can use earlier bindings. Expressions an
 bindings retain typed values without automatic rendering; declarations and
 bindings persist into later cells in the same notebook generation. The authored
 synchronous reload field publishes source, tools and workspace prompts together;
-changed configuration resets notebook names, while unchanged configuration preserves
-them. Call that field or use `reloadSource []` in a synchronous notebook. Surface
-changes require explicit cache-invalidation approval; see `.exomonad/workspace/skills/exomonad-agent-spec/SKILL.md`.
+additive reload preserves live notebook bindings, closures and running workers
+by default, while incompatible changes refuse publication unless you explicitly
+pass `reset_notebook: true`. Call that field or use `reloadSource []` in a
+synchronous notebook. Surface changes require explicit cache-invalidation
+approval; see `.exomonad/workspace/skills/exomonad-agent-spec/SKILL.md`.
 Keep reusable definitions in ordinary `.hs` files. Reload does not refresh memory
-or rerun startup. Use `display value` for bounded structured
-output, and `display (show value)` for its textual form.
+or rerun startup. Use `display value` for bounded structured output directly;
+`Map`, `Set`, records and sums render natively without `display (show value)`.
 
 The APIs in this skill are **shipped** and need no project module. Most names
 are already in scope; `Tidepool.Introspection`, `Jev` and `Commands`
@@ -29,11 +31,13 @@ are already in scope; `Tidepool.Introspection`, `Jev` and `Commands`
 not used here.
 
 ```haskell
-data Finding = Finding { findingPath :: Text, findingLine :: Int }
-renderFindingLocation :: Finding -> Text
-renderFindingLocation finding = findingPath finding <> ":" <> T.pack (show (findingLine finding))
-let findings = [Finding "src/Retry.hs" 12, Finding "src/Fetch.hs" 44]
-display (map renderFindingLocation findings)
+data Finding = Finding { findingLine :: Int, findingSeverity :: Double }
+let findings = Map.fromList
+      [ ("src/Retry.hs" :: Text, Finding 12 0.8)
+      , ("src/Fetch.hs", Finding 44 0.3)
+      ]
+display (Map.filter ((>= 0.5) . findingSeverity) findings)
+display (Fold.run (Fold.byKey fst ((,) <$> Fold.count <*> Fold.on (findingSeverity . snd) (Fold.pctl 95))) (Map.toList findings))
 ```
 
 ## Inspect a name from a cell
@@ -44,7 +48,7 @@ the caller's current scope:
 ```haskell
 import qualified Tidepool.Introspection as Introspection
 found <- Introspection.info (Introspection.here "Cmd.quiet")
-display (show found)
+display found
 ```
 
 `Introspection.here` queries the current lexical scope; `Introspection.inModule`
@@ -114,10 +118,11 @@ Bindings retain typed values without rendering them. Keep large command results
 bound, project the fields you need, and explicitly display a small preview:
 
 ```haskell
-previews <- forM ["README.md", "Justfile"] $ \path ->
-  (path,) . fmap (T.take 2000) . Cmd.stdout
-    <$> Cmd.run (Cmd.withArguments [path] [bash|sed -n '1,40p' -- "$1"|])
-previewHandle <- display (map fst previews)
+let targets = Map.fromList [("readme" :: Text, "README.md" :: Text), ("justfile", "Justfile")]
+previews <- Map.traverseWithKey (\_ path ->
+  fmap (T.take 2000) . Cmd.stdout
+    <$> Cmd.run (Cmd.withArguments [path] [bash|sed -n '1,40p' -- "$1"|])) targets
+previewHandle <- display previews
 display (expansions previewHandle)
 ```
 
